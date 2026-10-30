@@ -1,0 +1,8 @@
+{
+  "uuid": "gnome-notification-journal@jidaikobo.shibata",
+  "name": "Notification Journal",
+  "description": "通知を残す。表示は選ぶ。通知履歴の保存とバナーのサプレス。",
+  "shell-version": ["50"],
+  "settings-schema": "org.gnome.shell.extensions.notification-journal",
+  "version": 1
+}

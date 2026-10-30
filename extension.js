@@ -1,0 +1,109 @@
+import GLib from 'gi://GLib';
+import St from 'gi://St';
+import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
+import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+import {matches, prune, parseRules, MAX_TEXT} from './lib/model.js';
+import {HistoryWriter, readHistory} from './lib/storage.js';
+
+export default class NotificationJournal extends Extension {
+    enable() {
+        try {
+            this._settings = this.getSettings();
+            this._rules = parseRules(this._settings.get_string('rules'));
+            this._entries = prune(readHistory(), this._settings.get_int('retention-hours'));
+            this._seen = new WeakMap();
+            this._writer = new HistoryWriter(e => console.error(`Notification Journal: ${e.message}`));
+            this._settingsId = this._settings.connect('changed', () => {
+                try {
+                    this._rules = parseRules(this._settings.get_string('rules'));
+                    this._save();
+                } catch (e) {
+                    console.error(`Notification Journal: ${e.message}`);
+                }
+            });
+            this._injections = new InjectionManager();
+            const journal = this;
+            // Capture before GNOME can dismiss or expire a notification.
+            this._injections.overrideMethod(MessageTray.Source.prototype, 'addNotification', original =>
+                function (notification) {
+                    journal._capture(this, notification);
+                    return original.call(this, notification);
+                });
+            // Banner requests also cover updates of existing FDO notifications.
+            this._injections.overrideMethod(MessageTray.MessageTray.prototype,
+                '_onNotificationRequestBanner', original => function (source, notification) {
+                    const suppressed = journal._capture(source, notification);
+                    if (suppressed)
+                        return;
+                    return original.call(this, source, notification);
+                });
+            this._button = new PanelMenu.Button(0.0, 'Notification Journal');
+            this._button.add_child(new St.Icon({
+                icon_name: 'document-open-recent-symbolic', style_class: 'system-status-icon',
+            }));
+            const open = new PopupMenu.PopupMenuItem('通知の履歴・サプレス設定');
+            open.connect('activate', () => this.openPreferences());
+            this._button.menu.addMenuItem(open);
+            Main.panel.addToStatusArea(this.uuid, this._button);
+            this._timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 60, () => {
+                this._save();
+                return GLib.SOURCE_CONTINUE;
+            });
+            this._save();
+        } catch (e) {
+            this.disable();
+            throw e;
+        }
+    }
+
+    _capture(source, notification) {
+        try {
+            const appId = source.app?.get_id?.() ?? source._appId ?? '';
+            const app = String(source.title || '不明な発信元').slice(0, MAX_TEXT);
+            const entry = {
+                id: GLib.uuid_string_random(), time: Date.now(),
+                appKey: appId ? `id:${appId.replace(/\.desktop$/, '')}` : `name:${app}`,
+                app, title: String(notification.title ?? '').slice(0, MAX_TEXT),
+                body: String(notification.body ?? '').slice(0, MAX_TEXT),
+                urgency: notification.urgency,
+            };
+            const suppressed = this._rules.some(r => matches(r, entry));
+            const signature = JSON.stringify([entry.appKey, entry.title, entry.body, entry.urgency]);
+            if (this._seen.get(notification) !== signature) {
+                this._seen.set(notification, signature);
+                entry.suppressed = suppressed;
+                this._entries.push(entry);
+                this._save();
+            }
+            return suppressed;
+        } catch (e) {
+            console.error(`Notification Journal: ${e.message}`);
+            return false; // Recording failure must not swallow notifications.
+        }
+    }
+
+    _save() {
+        this._entries = prune(this._entries, this._settings.get_int('retention-hours'));
+        this._writer.save(this._entries);
+    }
+
+    disable() {
+        if (this._timer)
+            GLib.source_remove(this._timer);
+        this._timer = 0;
+        this._injections?.clear();
+        this._injections = null;
+        this._button?.destroy();
+        this._button = null;
+        if (this._settingsId)
+            this._settings.disconnect(this._settingsId);
+        this._settingsId = 0;
+        this._settings = null;
+        this._writer = null;
+        this._entries = null;
+        this._seen = null;
+    }
+}
