@@ -9,6 +9,15 @@ import {readHistory} from './lib/storage.js';
 export default class JournalPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         window.set_default_size(820, 720);
+        const shortcuts = new Gtk.ShortcutController({scope: Gtk.ShortcutScope.MANAGED});
+        shortcuts.add_shortcut(new Gtk.Shortcut({
+            trigger: Gtk.ShortcutTrigger.parse_string('<Control>w'),
+            action: Gtk.CallbackAction.new(() => {
+                window.close();
+                return true;
+            }),
+        }));
+        window.add_controller(shortcuts);
         const settings = this.getSettings();
         const historyPage = new Adw.PreferencesPage({title: '通知履歴', icon_name: 'document-open-recent-symbolic'});
         const rulesPage = new Adw.PreferencesPage({title: '保存された抑止条件', icon_name: 'notifications-disabled-symbolic'});
@@ -97,7 +106,7 @@ export default class JournalPreferences extends ExtensionPreferences {
                     item.get_child().label = item.get_item().string;
                 });
                 const choice = new Adw.ComboRow({
-                    title: '以後のバナーと通知音を抑止', title_lines: 0,
+                    title: '以降のバナーとGNOMEの通知音を抑止', title_lines: 0,
                     use_subtitle: true, subtitle_lines: 0,
                     factory: choiceFactory, list_factory: choiceFactory,
                     model: Gtk.StringList.new(['条件を選択', '同じ発信元',

@@ -116,5 +116,25 @@ if (GLib.getenv('JOURNAL_TEST_SCREENSHOT')) {
     print('PASS: opened popup shows all four full labels without ellipsis');
 
 }
-window.emit('close-request');
+window.present();
+const closeLoop = new GLib.MainLoop(null, false);
+GLib.timeout_add(GLib.PRIORITY_DEFAULT, 100, () => { closeLoop.quit(); return GLib.SOURCE_REMOVE; });
+closeLoop.run();
+const controllers = window.observe_controllers();
+let closeShortcut = null;
+for (let i = 0; i < controllers.get_n_items(); i++) {
+    const controller = controllers.get_item(i);
+    if (!(controller instanceof Gtk.ShortcutController)) continue;
+    for (let j = 0; j < controller.get_n_items(); j++) {
+        const shortcut = controller.get_item(j);
+        if (shortcut.get_trigger().to_string() === '<Control>w')
+            closeShortcut = shortcut;
+    }
+}
+assert(closeShortcut, 'Ctrl+W shortcut registered');
+let closeRequested = false;
+window.connect('close-request', () => { closeRequested = true; return false; });
+closeShortcut.get_action().activate(Gtk.ShortcutActionFlags.EXCLUSIVE, window, null);
+assert(closeRequested, 'Ctrl+W action closes preferences');
+print('PASS: Ctrl+W binding invokes normal window close');
 window.destroy();
