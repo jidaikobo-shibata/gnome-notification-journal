@@ -28,14 +28,10 @@ export default class JournalPreferences extends ExtensionPreferences {
         window.add(historyPage);
         window.add(rulesPage);
         window.add(optionsPage);
-        const toolbar = new Adw.PreferencesGroup({
-            description: 'クリックしても記録は消えません。抑止中も保存します。履歴の本文はローカルに平文で保存されます。',
-        });
+        const toolbar = new Adw.PreferencesGroup();
         const search = new Gtk.SearchEntry({placeholder_text: '発信元・タイトル・本文を検索', hexpand: true});
         search.update_property([Gtk.AccessibleProperty.LABEL], ['通知履歴を検索']);
         toolbar.add(search);
-        const refresh = new Gtk.Button({label: '更新', halign: Gtk.Align.END});
-        toolbar.add(refresh);
         historyPage.add(toolbar);
         let historyGroup = null;
         let rulesGroup = null;
@@ -282,7 +278,6 @@ export default class JournalPreferences extends ExtensionPreferences {
         options.add(hours);
         optionsPage.add(options);
         search.connect('search-changed', renderHistory);
-        refresh.connect('clicked', () => { load(true); updateLive(); });
         const changed = settings.connect('changed', () => {
             renderRules();
             load(true);

@@ -75,8 +75,9 @@ phrase().text = '   ';
 assert(!findButton('抑止条件の保存').sensitive, 'blank phrase rejected');
 phrase().text = '特定の語句';
 assert(findButton('抑止条件の保存').sensitive && savedRules().length === 2, 'typing must not save');
-findButton('更新').emit('clicked');
-assert(combo().selected === 4 && phrase().text === '特定の語句', 'refresh retains draft');
+const search = descendants(window).find(w => w instanceof Gtk.SearchEntry);
+search.emit('search-changed');
+assert(combo().selected === 4 && phrase().text === '特定の語句', 'search rerender retains draft');
 combo().selected = 1;
 assert(!phrase().visible, 'phrase hidden for other kinds');
 combo().selected = 4;
@@ -93,6 +94,15 @@ const bodyToggle = descendants(window).find(w => w instanceof Adw.SwitchRow &&
 bodyToggle.active = false;
 assert(!savedRules().find(r => r.kind === 'body-contains').enabled, 'resume body rule');
 print('PASS: dropdown selection/typing never saves; four rule types, validation, draft retention, deduplication, toggles');
+search.text = 'NO_MATCH_NOTIFICATION_JOURNAL_TEST';
+await wait(300);
+assert(!descendants(window).some(w => w instanceof Adw.ExpanderRow), 'incremental search filters without a button');
+search.text = '';
+await wait(300);
+assert(descendants(window).some(w => w instanceof Adw.ExpanderRow), 'clearing search restores entries');
+assert(!findButton('更新'), 'refresh button removed');
+print('PASS: incremental search and clear without refresh button');
+
 const historyPath = `${GLib.get_user_data_dir()}/notification-journal/history.json`;
 const [, beforeHistory] = Gio.File.new_for_path(historyPath).load_contents(null);
 const oldRules = savedRules();
