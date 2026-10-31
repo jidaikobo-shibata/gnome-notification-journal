@@ -55,7 +55,29 @@ export default class TestDriver extends Extension {
         hidden.acknowledged = true;
         hidden.acknowledged = false;
         assert(extension._entries.at(-1).body === 'updated', 'update captured');
-        this.result('PASS: banner, click retention, suppressed history, title isolation, resume, updates');
+        settings.set_string('rules', JSON.stringify([{id: 'body', kind: 'body',
+            appKey: 'name:JournalTest', body: 'exact body', enabled: true}]));
+        const exact = send('new title', 'exact body');
+        assert(!queued(exact) && extension._entries.at(-1).suppressed, 'exact body suppressed and recorded');
+        const different = send('new title', 'exact body extended');
+        assert(queued(different), 'exact body does not match partial');
+        different.destroy();
+        settings.set_string('rules', JSON.stringify([{id: 'phrase', kind: 'body-contains',
+            appKey: 'name:JournalTest', body: 'バックアップ', enabled: true}]));
+        const phrase = send('phrase', 'ローカルバックアップが完了しました');
+        assert(!queued(phrase) && extension._entries.at(-1).suppressed, 'phrase suppressed and recorded');
+        const otherSource = new MessageTray.Source({title: 'OtherSource'});
+        Main.messageTray.add(otherSource);
+        const unrelated = new MessageTray.Notification({source: otherSource,
+            title: 'phrase', body: 'ローカルバックアップが完了しました'});
+        otherSource.addNotification(unrelated);
+        assert(queued(unrelated), 'body rule isolates sources');
+        unrelated.destroy();
+        settings.set_string('rules', '[]');
+        const bodyResumed = send('phrase', 'ローカルバックアップが完了しました');
+        assert(queued(bodyResumed) && !extension._entries.at(-1).suppressed, 'body rule resume');
+        bodyResumed.destroy();
+        this.result('PASS: body exact/substring suppression, history, source isolation, resume;  banner, click retention, suppressed history, title isolation, resume, updates');
     }
     disable() {
         if (this._timer) GLib.source_remove(this._timer);

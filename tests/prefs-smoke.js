@@ -37,6 +37,26 @@ if (!toggle) throw new Error('rule toggle not found');
 toggle.active = false;
 if (JSON.parse(testSettings.get_string('rules'))[0].enabled !== false)
     throw new Error('rule not disabled');
+const findButton = label => descendants(window).find(w => w instanceof Gtk.Button && w.label === label);
+findButton('同じ本文').emit('clicked');
+let rules = JSON.parse(testSettings.get_string('rules'));
+if (!rules.some(r => r.kind === 'body' && typeof r.body === 'string'))
+    throw new Error('exact body rule not saved');
+let phrase = descendants(window).find(w => w instanceof Adw.EntryRow);
+if (findButton('語句を追加').sensitive) throw new Error('empty phrase enabled');
+phrase.text = '   ';
+if (findButton('語句を追加').sensitive) throw new Error('blank phrase enabled');
+phrase.text = '特定の語句';
+findButton('語句を追加').emit('clicked');
+rules = JSON.parse(testSettings.get_string('rules'));
+if (!rules.some(r => r.kind === 'body-contains' && r.body === '特定の語句'))
+    throw new Error('phrase not saved');
+const bodyToggle = descendants(window).find(w => w instanceof Adw.SwitchRow &&
+    w.subtitle === '本文に含む語句：特定の語句');
+bodyToggle.active = false;
+if (JSON.parse(testSettings.get_string('rules')).find(r => r.kind === 'body-contains').enabled)
+    throw new Error('body rule resume failed');
+print('PASS: preferences exact body, phrase input validation, saved rules and resume');
 window.emit('close-request');
 window.destroy();
 print('PASS: preferences history action, rule persistence, resume toggle');

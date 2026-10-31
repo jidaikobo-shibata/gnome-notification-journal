@@ -14,3 +14,22 @@ let rejected = false;
 try { parseRules('[{}]'); } catch { rejected = true; }
 assert(rejected, 'invalid rules rejected');
 print('model: 9 checks passed');
+const bodyEntry = {...entry, body: 'バックアップ完了\nFiles: 123'};
+for (const kind of ['body', 'body-contains']) {
+    const rule = {id: kind, appKey: entry.appKey, kind,
+        body: kind === 'body' ? bodyEntry.body : 'バックアップ完了'};
+    assert(matches(rule, bodyEntry), `${kind} matches`);
+    assert(!matches(rule, {...bodyEntry, appKey: 'id:other'}), `${kind} source isolation`);
+    assert(!matches({...rule, enabled: false}, bodyEntry), `${kind} resume`);
+    assert(parseRules(JSON.stringify([rule])).length === 1, `${kind} parses`);
+}
+assert(!matches({appKey: entry.appKey, kind: 'body', body: 'バックアップ完了'}, bodyEntry), 'exact is not substring');
+assert(!matches({appKey: entry.appKey, kind: 'body-contains', body: 'files'}, bodyEntry), 'case sensitive');
+assert(matches({appKey: entry.appKey, kind: 'body-contains', body: 'Files: 123'}, bodyEntry), 'literal punctuation');
+for (const body of ['', '   ', '\n', 'x'.repeat(4097)]) {
+    let invalid = false;
+    try { parseRules(JSON.stringify([{id: 'invalid', appKey: entry.appKey, kind: 'body-contains', body}])); }
+    catch { invalid = true; }
+    assert(invalid, 'reject empty/oversized substring');
+}
+print('body rules: passed matching, source isolation, resume, validation');

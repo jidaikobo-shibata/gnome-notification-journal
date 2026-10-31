@@ -2,7 +2,7 @@ import Adw from 'gi://Adw';
 import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
-import {matches, prune, parseRules} from './lib/model.js';
+import {matches, prune, parseRules, MAX_TEXT} from './lib/model.js';
 import {readHistory} from './lib/storage.js';
 
 export default class JournalPreferences extends ExtensionPreferences {
@@ -30,15 +30,18 @@ export default class JournalPreferences extends ExtensionPreferences {
         let entries = [];
         let currentRules = () => parseRules(settings.get_string('rules'));
         const writeRules = rules => settings.set_string('rules', JSON.stringify(rules));
-        const addRule = (entry, kind) => {
+        const addRule = (entry, kind, body = entry.body) => {
+            if (kind === 'body-contains' && (!body.trim() || body.length > MAX_TEXT))
+                return;
             const rules = currentRules();
             const existing = rules.find(r => r.appKey === entry.appKey && r.kind === kind &&
-                (kind === 'app' || r.title === entry.title));
+                (kind === 'app' || (kind === 'title' ? r.title === entry.title : r.body === body)));
             if (existing)
                 existing.enabled = true;
             else
                 rules.push({id: GLib.uuid_string_random(), enabled: true,
-                    appKey: entry.appKey, app: entry.app, kind, title: entry.title});
+                    appKey: entry.appKey, app: entry.app, kind, title: entry.title,
+                    ...(['body', 'body-contains'].includes(kind) ? {body} : {})});
             writeRules(rules);
         };
         const button = (label, action) => {
@@ -78,6 +81,19 @@ export default class JournalPreferences extends ExtensionPreferences {
                 actions.add_suffix(button('同じタイトル', () => addRule(entry, 'title')));
                 actions.add_suffix(button('発信元すべて', () => addRule(entry, 'app')));
                 row.add_row(actions);
+                const exactBody = new Adw.ActionRow({title: '本文の完全一致',
+                    subtitle: '同じ発信元で、上の本文全体が一致する通知を抑えます。'});
+                exactBody.add_suffix(button('同じ本文', () => addRule(entry, 'body')));
+                row.add_row(exactBody);
+                const phrase = new Adw.EntryRow({title: '本文に含む語句（同じ発信元）'});
+                const addPhrase = button('語句を追加', () => addRule(entry, 'body-contains', phrase.text));
+                addPhrase.sensitive = false;
+                addPhrase.tooltip_text = `1〜${MAX_TEXT}文字の語句を入力してください（空白のみは不可）`;
+                phrase.connect('notify::text', () => {
+                    addPhrase.sensitive = phrase.text.trim().length > 0 && phrase.text.length <= MAX_TEXT;
+                });
+                phrase.add_suffix(addPhrase);
+                row.add_row(phrase);
                 historyGroup.add(row);
             }
             if (!visible.length)
@@ -88,12 +104,16 @@ export default class JournalPreferences extends ExtensionPreferences {
             if (rulesGroup)
                 rulesPage.remove(rulesGroup);
             rulesGroup = new Adw.PreferencesGroup({title: 'サプレス条件',
-                description: 'スイッチをオフにすると、以後の表示を再開します。標準の通知設定は変更しません。重要な通知も条件に一致すれば対象です。'});
+                description: 'スイッチをオフにすると、以後の表示を再開します。標準の通知設定は変更しません。重要な通知も条件に一致すれば対象です。本文の語句は大文字・小文字や空白を区別します。'});
             rulesPage.add(rulesGroup);
             const rules = currentRules();
             for (const rule of rules) {
                 const row = new Adw.SwitchRow({title: `発信元：${rule.app || rule.appKey}`,
-                    subtitle: rule.kind === 'app' ? 'この発信元のすべての通知' : `タイトル完全一致: ${rule.title}`,
+                    subtitle: rule.kind === 'app' ? 'この発信元のすべての通知' :
+                        rule.kind === 'title' ? `タイトル完全一致：${rule.title}` :
+                            rule.kind === 'body' ? `本文完全一致：${rule.body || '（本文なし）'}` :
+                                `本文に含む語句：${rule.body}`,
+                    subtitle_lines: 0,
                     active: rule.enabled !== false, use_markup: false});
                 row.connect('notify::active', () => {
                     const updated = currentRules();
