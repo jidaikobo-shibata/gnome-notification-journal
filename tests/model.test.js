@@ -33,3 +33,11 @@ for (const body of ['', '   ', '\n', 'x'.repeat(4097)]) {
     assert(invalid, 'reject empty/oversized substring');
 }
 print('body rules: passed matching, source isolation, resume, validation');
+
+const {desktopIdFor} = await import('../lib/navigation.js');
+assert(desktopIdFor({appKey: 'id:sample'}) === 'sample.desktop', 'old application entry fallback');
+assert(desktopIdFor({appKey: 'name:sample'}) === null, 'do not guess from display name');
+assert(desktopIdFor({appKey: 'id:sample', desktopId: '/tmp/sample.desktop'}) === null, 'reject absolute desktop path');
+assert(desktopIdFor({appKey: 'id:sample', desktopId: '../sample.desktop'}) === null, 'reject traversal');
+assert(desktopIdFor({appKey: 'id:sample', desktopId: 'sample.desktop'}) === 'sample.desktop', 'persisted application id');
+print('navigation ids: passed persistence, fallback and path validation');

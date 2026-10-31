@@ -1,10 +1,13 @@
 import Adw from 'gi://Adw';
 import GLib from 'gi://GLib';
+import GioUnix from 'gi://GioUnix';
+import Gdk from 'gi://Gdk';
 import Gtk from 'gi://Gtk';
 import Pango from 'gi://Pango';
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 import {prune, parseRules, MAX_TEXT} from './lib/model.js';
 import {readHistory} from './lib/storage.js';
+import {desktopIdFor, callLive} from './lib/navigation.js';
 
 export default class JournalPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
@@ -39,6 +42,9 @@ export default class JournalPreferences extends ExtensionPreferences {
         let lastSnapshot = '';
         let entries = [];
         const drafts = new Map();
+        let liveIds = new Set();
+        let closed = false;
+        let checkingLive = false;
         let currentRules = () => parseRules(settings.get_string('rules'));
         const writeRules = rules => settings.set_string('rules', JSON.stringify(rules));
         const addRule = (entry, kind, body = entry.body) => {
@@ -95,6 +101,43 @@ export default class JournalPreferences extends ExtensionPreferences {
                     wrap: true, selectable: true, xalign: 0, margin_top: 12,
                     margin_bottom: 12, margin_start: 12, margin_end: 12});
                 row.add_row(body);
+                const desktopId = desktopIdFor(entry);
+                let appInfo = null;
+                try { appInfo = desktopId ? GioUnix.DesktopAppInfo.new(desktopId) : null; }
+                catch { /* The application may have been uninstalled. */ }
+                const live = liveIds.has(entry.id);
+                if (appInfo || live) {
+                    const navigation = new Adw.ActionRow({title: '発信元を開く',
+                        subtitle: '開いても、この履歴は消えません。'});
+                    if (appInfo) {
+                        navigation.add_suffix(button('アプリを開く', () => {
+                            try {
+                                appInfo.launch([], Gdk.Display.get_default().get_app_launch_context());
+                            } catch {
+                                window.add_toast(new Adw.Toast({title: 'アプリを開けませんでした。'}));
+                            }
+                        }));
+                    }
+                    if (live) {
+                        const openNotification = button('通知を開く', async () => {
+                            openNotification.sensitive = false;
+                            try {
+                                const opened = await callLive('ActivateNotification', entry.id);
+                                if (!opened && !closed)
+                                    window.add_toast(new Adw.Toast({title: '元の通知は利用できなくなりました。'}));
+                            } catch {
+                                if (!closed)
+                                    window.add_toast(new Adw.Toast({title: '元の通知は利用できなくなりました。'}));
+                            }
+                            liveIds.delete(entry.id);
+                            if (!closed)
+                                load(true);
+                        });
+                        openNotification.tooltip_text = '元の通知と同じ動作を実行します。通知が残っている間だけ利用できます。';
+                        navigation.add_suffix(openNotification);
+                    }
+                    row.add_row(navigation);
+                }
                 const kinds = [null, 'app', 'title', 'body', 'body-contains'];
                 const choiceFactory = new Gtk.SignalListItemFactory();
                 choiceFactory.connect('setup', (_factory, item) => {
@@ -215,6 +258,21 @@ export default class JournalPreferences extends ExtensionPreferences {
                 historyPage.add(historyGroup);
             }
         };
+        const updateLive = async () => {
+            if (checkingLive || closed)
+                return;
+            checkingLive = true;
+            let next = [];
+            try { next = await callLive('ListNotifications'); }
+            catch { /* Extension disabled or not available: application launch still works. */ }
+            checkingLive = false;
+            if (closed)
+                return;
+            const changed = JSON.stringify([...liveIds].sort()) !== JSON.stringify([...next].sort());
+            liveIds = new Set(next);
+            if (changed)
+                load(true);
+        };
         const options = new Adw.PreferencesGroup({title: '履歴の保存',
             description: '最大2,000件。保存期間を過ぎた記録は、拡張の動作中に削除します。無効化中は記録・定期削除を行いません。'});
         const hours = new Adw.SpinRow({title: '保存期間（時間）',
@@ -224,18 +282,21 @@ export default class JournalPreferences extends ExtensionPreferences {
         options.add(hours);
         optionsPage.add(options);
         search.connect('search-changed', renderHistory);
-        refresh.connect('clicked', () => load(true));
+        refresh.connect('clicked', () => { load(true); updateLive(); });
         const changed = settings.connect('changed', () => {
             renderRules();
             load(true);
         });
         renderRules();
         load(true);
+        updateLive();
         const timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 3, () => {
             load();
+            updateLive();
             return GLib.SOURCE_CONTINUE;
         });
         window.connect('close-request', () => {
+            closed = true;
             GLib.source_remove(timer);
             settings.disconnect(changed);
             return false;

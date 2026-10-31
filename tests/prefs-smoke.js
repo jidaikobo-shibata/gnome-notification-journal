@@ -26,6 +26,30 @@ function descendants(widget) {
     return result;
 }
 
+// Allow the preferences process to discover the Shell's live actions.
+const wait = ms => new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms,
+    () => { resolve(); return GLib.SOURCE_REMOVE; }));
+await wait(250);
+const navigationRow = descendants(window).find(w => w instanceof Adw.ExpanderRow &&
+    w.title.includes('navigation fixture'));
+if (!navigationRow) throw new Error('navigation fixture not present');
+const navButtons = descendants(navigationRow).filter(w => w instanceof Gtk.Button);
+const appOpen = navButtons.find(w => w.label === 'アプリを開く');
+const nativeOpen = navButtons.find(w => w.label === '通知を開く');
+if (!appOpen || !nativeOpen) throw new Error('navigation buttons missing');
+appOpen.emit('clicked');
+nativeOpen.emit('clicked');
+for (let i = 0; i < 20; i++) {
+    if (GLib.file_test(`${GLib.get_user_state_dir()}/app-opened`, GLib.FileTest.EXISTS) &&
+        GLib.file_test(`${GLib.get_user_state_dir()}/notification-opened`, GLib.FileTest.EXISTS)) break;
+    await wait(100);
+}
+if (!GLib.file_test(`${GLib.get_user_state_dir()}/app-opened`, GLib.FileTest.EXISTS) ||
+    !GLib.file_test(`${GLib.get_user_state_dir()}/notification-opened`, GLib.FileTest.EXISTS))
+    throw new Error('navigation did not reach application/native target');
+const {readHistory} = await import(`file://${project}/lib/storage.js`);
+if (!readHistory().some(e => e.title === 'navigation fixture')) throw new Error('navigation removed history');
+print('PASS: preferences launches application and original notification; history retained');
 const findButton = label => descendants(window).find(w => w instanceof Gtk.Button && w.label === label);
 const combo = () => descendants(window).find(w => w instanceof Adw.ComboRow);
 const phrase = () => descendants(window).find(w => w instanceof Adw.EntryRow);

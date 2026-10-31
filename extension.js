@@ -1,6 +1,7 @@
 import Atk from 'gi://Atk';
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
+import Gio from 'gi://Gio';
 import St from 'gi://St';
 import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -8,6 +9,7 @@ import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import {matches, prune, parseRules, MAX_TEXT} from './lib/model.js';
 import {HistoryWriter, readHistory} from './lib/storage.js';
+import {LIVE_PATH, LIVE_XML} from './lib/navigation.js';
 
 export default class NotificationJournal extends Extension {
     enable() {
@@ -16,6 +18,27 @@ export default class NotificationJournal extends Extension {
             this._rules = parseRules(this._settings.get_string('rules'));
             this._entries = prune(readHistory(), this._settings.get_int('retention-hours'));
             this._seen = new WeakMap();
+            this._live = new Map();
+            this._tracked = new Map();
+            this._dbus = Gio.DBusExportedObject.wrapJSObject(LIVE_XML, {
+                ListNotificationsAsync: (_params, invocation) => {
+                    invocation.return_value(new GLib.Variant('(as)', [[...this._live.keys()]]));
+                },
+                ActivateNotificationAsync: ([id], invocation) => {
+                    let opened = false;
+                    const notification = this._live.get(id);
+                    if (notification) {
+                        try {
+                            notification.activate();
+                            opened = true;
+                        } catch (e) {
+                            console.error(`Notification Journal navigation: ${e.message}`);
+                        }
+                    }
+                    invocation.return_value(new GLib.Variant('(b)', [opened]));
+                },
+            });
+            this._dbus.export(Gio.DBus.session, LIVE_PATH);
             this._writer = new HistoryWriter(e => console.error(`Notification Journal: ${e.message}`));
             this._settingsId = this._settings.connect('changed', () => {
                 try {
@@ -77,6 +100,7 @@ export default class NotificationJournal extends Extension {
             const entry = {
                 id: GLib.uuid_string_random(), time: Date.now(),
                 appKey: appId ? `id:${appId.replace(/\.desktop$/, '')}` : `name:${app}`,
+                ...(appId ? {desktopId: `${appId.replace(/\.desktop$/, '')}.desktop`} : {}),
                 app, title: String(notification.title ?? '').slice(0, MAX_TEXT),
                 body: String(notification.body ?? '').slice(0, MAX_TEXT),
                 urgency: notification.urgency,
@@ -87,6 +111,7 @@ export default class NotificationJournal extends Extension {
                 this._seen.set(notification, signature);
                 entry.suppressed = suppressed;
                 this._entries.push(entry);
+                this._trackNotification(entry, notification);
                 this._save();
             }
             return suppressed;
@@ -96,12 +121,45 @@ export default class NotificationJournal extends Extension {
         }
     }
 
+    _forgetNotification(notification) {
+        const tracked = this._tracked.get(notification);
+        if (!tracked)
+            return;
+        this._live.delete(tracked.id);
+        notification.disconnect(tracked.signal);
+        this._tracked.delete(notification);
+    }
+
+    _trackNotification(entry, notification) {
+        // An update can change the native target; old history entries must not
+        // activate the latest target under an outdated title/body.
+        this._forgetNotification(notification);
+        if (!notification.source?.app && !notification.source?._appId && !notification._defaultAction)
+            return;
+        const signal = notification.connect('destroy', () => this._forgetNotification(notification));
+        this._tracked.set(notification, {id: entry.id, signal});
+        this._live.set(entry.id, notification);
+    }
+
     _save() {
         this._entries = prune(this._entries, this._settings.get_int('retention-hours'));
+        const retained = new Set(this._entries.map(e => e.id));
+        for (const [notification, tracked] of this._tracked) {
+            if (!retained.has(tracked.id))
+                this._forgetNotification(notification);
+        }
         this._writer.save(this._entries);
     }
 
     disable() {
+        this._dbus?.unexport();
+        this._dbus = null;
+        if (this._tracked) {
+            for (const notification of [...this._tracked.keys()])
+                this._forgetNotification(notification);
+        }
+        this._tracked = null;
+        this._live = null;
         if (this._timer)
             GLib.source_remove(this._timer);
         this._timer = 0;

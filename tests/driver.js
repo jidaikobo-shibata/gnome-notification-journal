@@ -94,7 +94,46 @@ export default class TestDriver extends Extension {
         const bodyResumed = send('phrase', 'ローカルバックアップが完了しました');
         assert(queued(bodyResumed) && !extension._entries.at(-1).suppressed, 'body rule resume');
         bodyResumed.destroy();
-        this.result('PASS: direct panel activation by click/keyboard; body exact/substring suppression, history, source isolation, resume;  banner, click retention, suppressed history, title isolation, resume, updates');
+        const navigationSource = new MessageTray.Source({title: 'Journal navigation test'});
+        navigationSource.app = {get_id: () => 'journal-navigation-test.desktop'};
+        Main.messageTray.add(navigationSource);
+        const navAnchor = new MessageTray.Notification({source: navigationSource, title: 'nav anchor', acknowledged: true});
+        navigationSource.addNotification(navAnchor);
+        let activated = 0;
+        const target = new MessageTray.Notification({source: navigationSource, title: 'navigation target', body: 'first'});
+        target.connect('activated', () => { activated++; });
+        navigationSource.addNotification(target);
+        const oldId = extension._entries.at(-1).id;
+        assert(extension._entries.at(-1).desktopId === 'journal-navigation-test.desktop', 'persist desktop id');
+        assert(extension._live.has(oldId), 'native action available');
+        target.body = 'updated target';
+        target.acknowledged = true;
+        target.acknowledged = false;
+        const newId = extension._entries.at(-1).id;
+        assert(newId !== oldId && !extension._live.has(oldId), 'old update cannot activate changed target');
+        const liveCall = (method, id = null) => new Promise((resolve, reject) => {
+            Gio.DBus.session.call('org.gnome.Shell', '/org/gnome/Shell/Extensions/NotificationJournal',
+                'org.gnome.Shell.Extensions.NotificationJournal', method,
+                id === null ? null : new GLib.Variant('(s)', [id]), null,
+                Gio.DBusCallFlags.NO_AUTO_START, 1500, null, (connection, result) => {
+                    try { resolve(connection.call_finish(result).deepUnpack()[0]); }
+                    catch (e) { reject(e); }
+                });
+        });
+        assert((await liveCall('ListNotifications')).includes(newId), 'live action IPC list');
+        assert(!(await liveCall('ActivateNotification', oldId)), 'stale action refused');
+        assert(await liveCall('ActivateNotification', newId), 'activate native action over IPC');
+        assert(activated === 1 && !extension._live.has(newId), 'native action called and invalidated');
+        assert(extension._entries.some(e => e.id === newId), 'activation preserves journal');
+        settings.set_string('rules', JSON.stringify([{id: 'nav-suppress', kind: 'app',
+            appKey: 'id:journal-navigation-test', enabled: true}]));
+        const fixture = new MessageTray.Notification({source: navigationSource, title: 'navigation fixture', body: 'Open me'});
+        fixture.connect('activated', () => GLib.file_set_contents(
+            GLib.build_filenamev([GLib.get_user_state_dir(), 'notification-opened']), 'opened'));
+        navigationSource.addNotification(fixture);
+        assert(extension._entries.at(-1).suppressed, 'suppressed notification retains native action');
+        settings.set_string('rules', '[]');
+        this.result('PASS: application id persistence, IPC action, stale action refusal, history retention;  direct panel activation by click/keyboard; body exact/substring suppression, history, source isolation, resume;  banner, click retention, suppressed history, title isolation, resume, updates');
     }
     disable() {
         if (this._timer) GLib.source_remove(this._timer);

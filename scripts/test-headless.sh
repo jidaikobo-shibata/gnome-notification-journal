@@ -18,6 +18,13 @@ cp "$project/tests/driver.js" "$extensions/journal-test@local/extension.js"
 cat > "$extensions/journal-test@local/metadata.json" <<'JSON'
 {"uuid":"journal-test@local","name":"Journal test","description":"Isolated test driver","shell-version":["50"]}
 JSON
+mkdir -p "$XDG_DATA_HOME/applications"
+cat > "$XDG_DATA_HOME/applications/journal-navigation-test.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Journal navigation test
+Exec=/usr/bin/touch $sandbox/state/app-opened
+DESKTOP
 unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS SESSION_MANAGER
 export LIBGL_ALWAYS_SOFTWARE=1
 printf 'Test artifacts: %s\n' "$sandbox"
