@@ -81,8 +81,17 @@ export default class JournalPreferences extends ExtensionPreferences {
                     margin_bottom: 12, margin_start: 12, margin_end: 12});
                 row.add_row(body);
                 const kinds = [null, 'app', 'title', 'body', 'body-contains'];
+                const choiceFactory = new Gtk.SignalListItemFactory();
+                choiceFactory.connect('setup', (_factory, item) => {
+                    item.set_child(new Gtk.Label({xalign: 0, wrap: true, max_width_chars: 32}));
+                });
+                choiceFactory.connect('bind', (_factory, item) => {
+                    item.get_child().label = item.get_item().string;
+                });
                 const choice = new Adw.ComboRow({
                     title: '以後のバナーと通知音を抑止', title_lines: 0,
+                    use_subtitle: true, subtitle_lines: 0,
+                    factory: choiceFactory,
                     model: Gtk.StringList.new(['条件を選択', '同じ発信元',
                         '同じ発信元＋タイトルが完全一致', '同じ発信元＋本文が完全一致',
                         '同じ発信元＋本文に語句を含む']),
