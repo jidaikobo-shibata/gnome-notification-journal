@@ -18,7 +18,7 @@ export default class JournalPreferences extends ExtensionPreferences {
         const toolbar = new Adw.PreferencesGroup({
             description: 'クリックしても記録は消えません。サプレス中も保存します。履歴の本文はローカルに平文で保存されます。',
         });
-        const search = new Gtk.SearchEntry({placeholder_text: 'アプリ・タイトル・本文を検索', hexpand: true});
+        const search = new Gtk.SearchEntry({placeholder_text: '発信元・タイトル・本文を検索', hexpand: true});
         search.update_property([Gtk.AccessibleProperty.LABEL], ['通知履歴を検索']);
         toolbar.add(search);
         const refresh = new Gtk.Button({label: '更新', halign: Gtk.Align.END});
@@ -59,16 +59,16 @@ export default class JournalPreferences extends ExtensionPreferences {
             for (const entry of visible.slice(0, 100)) {
                 const time = GLib.DateTime.new_from_unix_local(Math.floor(entry.time / 1000)).format('%m/%d %H:%M:%S');
                 const row = new Adw.ExpanderRow({
-                    title: entry.title || '（タイトルなし）',
-                    subtitle: `${time} · ${entry.app}${entry.suppressed ? ' · 受信時サプレス' : ''}`,
+                    title: `タイトル：${entry.title || '（なし）'}`,
+                    subtitle: `発信元：${entry.app} · 受信日時：${time}${entry.suppressed ? ' · 受信時サプレス' : ''}`,
                     use_markup: false,
                 });
-                const body = new Gtk.Label({label: entry.body || '（本文なし）',
+                const body = new Gtk.Label({label: `本文：${entry.body || '（なし）'}`,
                     wrap: true, selectable: true, xalign: 0, margin_top: 12,
                     margin_bottom: 12, margin_start: 12, margin_end: 12});
                 row.add_row(body);
                 const actions = new Adw.ActionRow({title: '以後のバナーと通知音を抑える',
-                    subtitle: rules.some(r => matches(r, entry)) ? '現在サプレス対象です。解除は「サプレス」タブから。' : entry.appKey,
+                    subtitle: rules.some(r => matches(r, entry)) ? '現在サプレス対象です。解除は「サプレス」タブから。' : `発信元の識別子：${entry.appKey}`,
                     use_markup: false});
                 actions.add_suffix(button('同じタイトル', () => addRule(entry, 'title')));
                 actions.add_suffix(button('発信元すべて', () => addRule(entry, 'app')));
@@ -87,7 +87,7 @@ export default class JournalPreferences extends ExtensionPreferences {
             rulesPage.add(rulesGroup);
             const rules = currentRules();
             for (const rule of rules) {
-                const row = new Adw.SwitchRow({title: rule.app || rule.appKey,
+                const row = new Adw.SwitchRow({title: `発信元：${rule.app || rule.appKey}`,
                     subtitle: rule.kind === 'app' ? 'この発信元のすべての通知' : `タイトル完全一致: ${rule.title}`,
                     active: rule.enabled !== false, use_markup: false});
                 row.connect('notify::active', () => {
