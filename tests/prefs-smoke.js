@@ -57,6 +57,26 @@ bodyToggle.active = false;
 if (JSON.parse(testSettings.get_string('rules')).find(r => r.kind === 'body-contains').enabled)
     throw new Error('body rule resume failed');
 print('PASS: preferences exact body, phrase input validation, saved rules and resume');
+const historyPath = `${GLib.get_user_data_dir()}/notification-journal/history.json`;
+const [, beforeHistory] = Gio.File.new_for_path(historyPath).load_contents(null);
+const oldRules = JSON.parse(testSettings.get_string('rules'));
+// Delete a disabled rule and retain the others, including their enabled states.
+const disabledRow = descendants(window).find(w => w instanceof Adw.SwitchRow &&
+    w.subtitle === '本文に含む語句：特定の語句');
+const remove = descendants(disabledRow).find(w => w instanceof Gtk.Button && w.label === '削除');
+remove.emit('clicked');
+let remaining = JSON.parse(testSettings.get_string('rules'));
+if (JSON.stringify(remaining) !== JSON.stringify(oldRules.filter(r => r.kind !== 'body-contains')))
+    throw new Error('delete modified unrelated rules');
+// Delete all remaining rules (including an enabled rule).
+while ((remaining = JSON.parse(testSettings.get_string('rules'))).length)
+    findButton('削除').emit('clicked');
+if (!descendants(window).some(w => w instanceof Adw.ActionRow && w.title === 'サプレス条件はありません'))
+    throw new Error('empty rules state missing');
+const [, afterHistory] = Gio.File.new_for_path(historyPath).load_contents(null);
+if (new TextDecoder().decode(beforeHistory) !== new TextDecoder().decode(afterHistory))
+    throw new Error('deleting rules altered notification history');
+print('PASS: delete disabled/enabled rules, preserve other rules and history, empty state');
 window.emit('close-request');
 window.destroy();
 print('PASS: preferences history action, rule persistence, resume toggle');

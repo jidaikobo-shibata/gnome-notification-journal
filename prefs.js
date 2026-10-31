@@ -104,7 +104,7 @@ export default class JournalPreferences extends ExtensionPreferences {
             if (rulesGroup)
                 rulesPage.remove(rulesGroup);
             rulesGroup = new Adw.PreferencesGroup({title: 'サプレス条件',
-                description: 'スイッチをオフにすると、以後の表示を再開します。標準の通知設定は変更しません。重要な通知も条件に一致すれば対象です。本文の語句は大文字・小文字や空白を区別します。'});
+                description: 'スイッチをオフにすると、以後の表示を再開します。「削除」は条件自体を消します。通知履歴は消えません。標準の通知設定は変更しません。重要な通知も条件に一致すれば対象です。本文の語句は大文字・小文字や空白を区別します。'});
             rulesPage.add(rulesGroup);
             const rules = currentRules();
             for (const rule of rules) {
@@ -123,6 +123,13 @@ export default class JournalPreferences extends ExtensionPreferences {
                         writeRules(updated);
                     }
                 });
+                const remove = button('削除', () => {
+                    writeRules(currentRules().filter(r => r.id !== rule.id));
+                });
+                remove.add_css_class('destructive-action');
+                remove.update_property([Gtk.AccessibleProperty.LABEL],
+                    [`${row.title}、${row.subtitle}の条件を削除`]);
+                row.add_suffix(remove);
                 rulesGroup.add(row);
             }
             if (!rules.length)
