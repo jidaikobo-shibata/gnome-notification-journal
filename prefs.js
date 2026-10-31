@@ -71,9 +71,14 @@ export default class JournalPreferences extends ExtensionPreferences {
                     subtitle_lines: 0,
                     title: fieldLabel('タイトル') + GLib.markup_escape_text(entry.title || '（なし）', -1),
                     subtitle: GLib.markup_escape_text(
-                        `発信元：${entry.app}\n発信元の識別子：${entry.appKey}\n受信日時：${time}${entry.suppressed ? ' · 受信時に抑止' : ''}`, -1),
+                        `発信元：${entry.app}\n発信元の識別子：${entry.appKey}\n受信日時：${time}`, -1),
                     use_markup: true,
                 });
+                if (entry.suppressed) {
+                    row.add_suffix(new Gtk.Label({label: '受信時に抑止',
+                        css_classes: ['accent', 'heading'],
+                        valign: Gtk.Align.CENTER, margin_start: 12, margin_end: 6}));
+                }
                 row.connect('notify::expanded', () => { draft.expanded = row.expanded; });
                 const body = new Gtk.Label({
                     label: fieldLabel('本文') + GLib.markup_escape_text(entry.body || '（なし）', -1),
