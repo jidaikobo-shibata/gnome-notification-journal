@@ -1,4 +1,5 @@
 import Gio from 'gi://Gio';
+import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -28,6 +29,22 @@ export default class TestDriver extends Extension {
             return n;
         };
         const assert = (ok, message) => { if (!ok) throw new Error(message); };
+        const openPreferences = extension.openPreferences;
+        let openCount = 0;
+        try {
+            extension.openPreferences = () => { openCount++; };
+            extension._clickGesture.emit('recognize');
+            assert(openCount === 1, 'click directly opens preferences');
+            for (const key of [Clutter.KEY_Return, Clutter.KEY_KP_Enter, Clutter.KEY_space])
+                assert(extension._onPanelKeyPress({get_key_symbol: () => key}) === Clutter.EVENT_STOP,
+                    'activation key handled');
+            assert(openCount === 4, 'keyboard opens preferences');
+            assert(extension._onPanelKeyPress({get_key_symbol: () => Clutter.KEY_Right}) === Clutter.EVENT_PROPAGATE,
+                'keep panel keyboard navigation');
+            assert(!extension._button.menu.isOpen, 'no intermediate popup');
+        } finally {
+            extension.openPreferences = openPreferences;
+        }
         const queued = n => Main.messageTray._notification === n || Main.messageTray._notificationQueue.includes(n);
         // Keep the source alive after activating its other notification.
         const anchor = new MessageTray.Notification({source, title: 'anchor', acknowledged: true});
@@ -77,7 +94,7 @@ export default class TestDriver extends Extension {
         const bodyResumed = send('phrase', 'ローカルバックアップが完了しました');
         assert(queued(bodyResumed) && !extension._entries.at(-1).suppressed, 'body rule resume');
         bodyResumed.destroy();
-        this.result('PASS: body exact/substring suppression, history, source isolation, resume;  banner, click retention, suppressed history, title isolation, resume, updates');
+        this.result('PASS: direct panel activation by click/keyboard; body exact/substring suppression, history, source isolation, resume;  banner, click retention, suppressed history, title isolation, resume, updates');
     }
     disable() {
         if (this._timer) GLib.source_remove(this._timer);

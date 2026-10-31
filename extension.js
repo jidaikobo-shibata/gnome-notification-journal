@@ -1,10 +1,11 @@
+import Atk from 'gi://Atk';
+import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
 import St from 'gi://St';
 import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
-import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {matches, prune, parseRules, MAX_TEXT} from './lib/model.js';
 import {HistoryWriter, readHistory} from './lib/storage.js';
 
@@ -40,13 +41,15 @@ export default class NotificationJournal extends Extension {
                         return;
                     return original.call(this, source, notification);
                 });
-            this._button = new PanelMenu.Button(0.0, 'Notification Journal');
+            this._button = new PanelMenu.Button(0.0, 'Notification Journalを開く', true);
+            this._button.accessible_role = Atk.Role.PUSH_BUTTON;
             this._button.add_child(new St.Icon({
                 icon_name: 'document-open-recent-symbolic', style_class: 'system-status-icon',
             }));
-            const open = new PopupMenu.PopupMenuItem('通知の履歴・サプレス設定');
-            open.connect('activate', () => this.openPreferences());
-            this._button.menu.addMenuItem(open);
+            this._clickGesture = new Clutter.ClickGesture();
+            this._clickGesture.connect('recognize', () => this.openPreferences());
+            this._button.add_action(this._clickGesture);
+            this._button.connect('key-press-event', (_button, event) => this._onPanelKeyPress(event));
             Main.panel.addToStatusArea(this.uuid, this._button);
             this._timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 60, () => {
                 this._save();
@@ -57,6 +60,14 @@ export default class NotificationJournal extends Extension {
             this.disable();
             throw e;
         }
+    }
+
+    _onPanelKeyPress(event) {
+        if ([Clutter.KEY_Return, Clutter.KEY_KP_Enter, Clutter.KEY_space].includes(event.get_key_symbol())) {
+            this.openPreferences();
+            return Clutter.EVENT_STOP;
+        }
+        return Clutter.EVENT_PROPAGATE;
     }
 
     _capture(source, notification) {
@@ -98,6 +109,7 @@ export default class NotificationJournal extends Extension {
         this._injections = null;
         this._button?.destroy();
         this._button = null;
+        this._clickGesture = null;
         if (this._settingsId)
             this._settings.disconnect(this._settingsId);
         this._settingsId = 0;
