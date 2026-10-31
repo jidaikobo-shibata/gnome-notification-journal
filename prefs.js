@@ -58,12 +58,17 @@ export default class JournalPreferences extends ExtensionPreferences {
             const rules = currentRules();
             for (const entry of visible.slice(0, 100)) {
                 const time = GLib.DateTime.new_from_unix_local(Math.floor(entry.time / 1000)).format('%m/%d %H:%M:%S');
+                // Only our field labels use markup; notification content stays literal.
+                const fieldLabel = label => `<span size="small" alpha="65%">${label}：</span>`;
                 const row = new Adw.ExpanderRow({
-                    title: `タイトル：${entry.title || '（なし）'}`,
-                    subtitle: `発信元：${entry.app} · 受信日時：${time}${entry.suppressed ? ' · 受信時サプレス' : ''}`,
-                    use_markup: false,
+                    title: fieldLabel('タイトル') + GLib.markup_escape_text(entry.title || '（なし）', -1),
+                    subtitle: GLib.markup_escape_text(
+                        `発信元：${entry.app} · 受信日時：${time}${entry.suppressed ? ' · 受信時サプレス' : ''}`, -1),
+                    use_markup: true,
                 });
-                const body = new Gtk.Label({label: `本文：${entry.body || '（なし）'}`,
+                const body = new Gtk.Label({
+                    label: fieldLabel('本文') + GLib.markup_escape_text(entry.body || '（なし）', -1),
+                    use_markup: true,
                     wrap: true, selectable: true, xalign: 0, margin_top: 12,
                     margin_bottom: 12, margin_start: 12, margin_end: 12});
                 row.add_row(body);
