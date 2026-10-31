@@ -1,6 +1,7 @@
 import Adw from 'gi://Adw';
 import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
+import Pango from 'gi://Pango';
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 import {prune, parseRules, MAX_TEXT} from './lib/model.js';
 import {readHistory} from './lib/storage.js';
@@ -83,7 +84,9 @@ export default class JournalPreferences extends ExtensionPreferences {
                 const kinds = [null, 'app', 'title', 'body', 'body-contains'];
                 const choiceFactory = new Gtk.SignalListItemFactory();
                 choiceFactory.connect('setup', (_factory, item) => {
-                    item.set_child(new Gtk.Label({xalign: 0, wrap: true, max_width_chars: 32}));
+                    item.set_child(new Gtk.Label({xalign: 0, wrap: true,
+                        wrap_mode: Pango.WrapMode.WORD_CHAR,
+                        ellipsize: Pango.EllipsizeMode.NONE, max_width_chars: 24}));
                 });
                 choiceFactory.connect('bind', (_factory, item) => {
                     item.get_child().label = item.get_item().string;
@@ -91,7 +94,7 @@ export default class JournalPreferences extends ExtensionPreferences {
                 const choice = new Adw.ComboRow({
                     title: '以後のバナーと通知音を抑止', title_lines: 0,
                     use_subtitle: true, subtitle_lines: 0,
-                    factory: choiceFactory,
+                    factory: choiceFactory, list_factory: choiceFactory,
                     model: Gtk.StringList.new(['条件を選択', '同じ発信元',
                         '同じ発信元＋タイトルが完全一致', '同じ発信元＋本文が完全一致',
                         '同じ発信元＋本文に語句を含む']),
@@ -134,7 +137,8 @@ export default class JournalPreferences extends ExtensionPreferences {
                     preview.label = kind ?
                         `発信元が「${entry.app}」で、${detail || 'すべての'}通知を抑止します。履歴には残ります。` +
                         (kind === 'body-contains' ? `\n大文字・小文字や空白を区別します。1〜${MAX_TEXT}文字（空白のみは不可）。` : '') :
-                        '条件を選んで内容を確認し、「抑止条件の保存」を押してください。選択だけでは適用されません。';
+                        '';
+                    preview.visible = Boolean(kind);
                 };
                 choice.connect('notify::selected', updateDraft);
                 phrase.connect('notify::text', updateDraft);

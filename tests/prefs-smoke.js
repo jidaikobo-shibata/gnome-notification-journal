@@ -98,6 +98,23 @@ if (GLib.getenv('JOURNAL_TEST_SCREENSHOT')) {
     paintable.snapshot(snapshot, window.get_width(), window.get_height());
     const texture = window.get_renderer().render_texture(snapshot.to_node(), null);
     texture.save_to_png(GLib.getenv('JOURNAL_TEST_SCREENSHOT'));
+    combo().emit('activate');
+    GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => { loop.quit(); return GLib.SOURCE_REMOVE; });
+    loop.run();
+    const popup = descendants(combo()).find(w => w instanceof Gtk.Popover && w.visible);
+    assert(popup, 'choice popup opened');
+    const labels = descendants(popup).filter(w => w instanceof Gtk.Label &&
+        w.label.startsWith('同じ発信元'));
+    assert(labels.length === 4, 'all popup choices present');
+    assert(labels.every(w => !w.get_layout().is_ellipsized()), 'popup choices not ellipsized');
+    const popupPaintable = new Gtk.WidgetPaintable({widget: popup});
+    const popupSnapshot = new Gtk.Snapshot();
+    popupPaintable.snapshot(popupSnapshot, popup.get_width(), popup.get_height());
+    const popupTexture = popup.get_native().get_renderer().render_texture(popupSnapshot.to_node(), null);
+    popupTexture.save_to_png(GLib.getenv('JOURNAL_TEST_SCREENSHOT') + '.popup.png');
+    popup.popdown();
+    print('PASS: opened popup shows all four full labels without ellipsis');
+
 }
 window.emit('close-request');
 window.destroy();
