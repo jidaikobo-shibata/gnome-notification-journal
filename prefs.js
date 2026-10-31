@@ -2,7 +2,7 @@ import Adw from 'gi://Adw';
 import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
-import {matches, prune, parseRules, MAX_TEXT} from './lib/model.js';
+import {prune, parseRules, MAX_TEXT} from './lib/model.js';
 import {readHistory} from './lib/storage.js';
 
 export default class JournalPreferences extends ExtensionPreferences {
@@ -10,13 +10,13 @@ export default class JournalPreferences extends ExtensionPreferences {
         window.set_default_size(820, 720);
         const settings = this.getSettings();
         const historyPage = new Adw.PreferencesPage({title: '通知履歴', icon_name: 'document-open-recent-symbolic'});
-        const rulesPage = new Adw.PreferencesPage({title: 'サプレス', icon_name: 'notifications-disabled-symbolic'});
+        const rulesPage = new Adw.PreferencesPage({title: '保存された抑止条件', icon_name: 'notifications-disabled-symbolic'});
         const optionsPage = new Adw.PreferencesPage({title: '保存設定', icon_name: 'preferences-system-symbolic'});
         window.add(historyPage);
         window.add(rulesPage);
         window.add(optionsPage);
         const toolbar = new Adw.PreferencesGroup({
-            description: 'クリックしても記録は消えません。サプレス中も保存します。履歴の本文はローカルに平文で保存されます。',
+            description: 'クリックしても記録は消えません。抑止中も保存します。履歴の本文はローカルに平文で保存されます。',
         });
         const search = new Gtk.SearchEntry({placeholder_text: '発信元・タイトル・本文を検索', hexpand: true});
         search.update_property([Gtk.AccessibleProperty.LABEL], ['通知履歴を検索']);
@@ -28,6 +28,7 @@ export default class JournalPreferences extends ExtensionPreferences {
         let rulesGroup = null;
         let lastSnapshot = '';
         let entries = [];
+        const drafts = new Map();
         let currentRules = () => parseRules(settings.get_string('rules'));
         const writeRules = rules => settings.set_string('rules', JSON.stringify(rules));
         const addRule = (entry, kind, body = entry.body) => {
@@ -58,42 +59,77 @@ export default class JournalPreferences extends ExtensionPreferences {
             historyGroup = new Adw.PreferencesGroup({title: `通知 ${visible.length}件`,
                 description: visible.length > 100 ? '最新100件を表示しています。検索で絞り込めます。' : ''});
             historyPage.add(historyGroup);
-            const rules = currentRules();
             for (const entry of visible.slice(0, 100)) {
                 const time = GLib.DateTime.new_from_unix_local(Math.floor(entry.time / 1000)).format('%m/%d %H:%M:%S');
                 // Only our field labels use markup; notification content stays literal.
                 const fieldLabel = label => `<span size="small" alpha="65%">${label}：</span>`;
+                const draft = drafts.get(entry.id) ?? {choice: 0, phrase: '', expanded: false};
+                drafts.set(entry.id, draft);
                 const row = new Adw.ExpanderRow({
+                    expanded: draft.expanded,
+                    subtitle_lines: 0,
                     title: fieldLabel('タイトル') + GLib.markup_escape_text(entry.title || '（なし）', -1),
                     subtitle: GLib.markup_escape_text(
-                        `発信元：${entry.app} · 受信日時：${time}${entry.suppressed ? ' · 受信時サプレス' : ''}`, -1),
+                        `発信元：${entry.app}\n発信元の識別子：${entry.appKey}\n受信日時：${time}${entry.suppressed ? ' · 受信時に抑止' : ''}`, -1),
                     use_markup: true,
                 });
+                row.connect('notify::expanded', () => { draft.expanded = row.expanded; });
                 const body = new Gtk.Label({
                     label: fieldLabel('本文') + GLib.markup_escape_text(entry.body || '（なし）', -1),
                     use_markup: true,
                     wrap: true, selectable: true, xalign: 0, margin_top: 12,
                     margin_bottom: 12, margin_start: 12, margin_end: 12});
                 row.add_row(body);
-                const actions = new Adw.ActionRow({title: '以後のバナーと通知音を抑える',
-                    subtitle: rules.some(r => matches(r, entry)) ? '現在サプレス対象です。解除は「サプレス」タブから。' : `発信元の識別子：${entry.appKey}`,
-                    use_markup: false});
-                actions.add_suffix(button('同じタイトル', () => addRule(entry, 'title')));
-                actions.add_suffix(button('発信元すべて', () => addRule(entry, 'app')));
-                row.add_row(actions);
-                const exactBody = new Adw.ActionRow({title: '本文の完全一致',
-                    subtitle: '同じ発信元で、上の本文全体が一致する通知を抑えます。'});
-                exactBody.add_suffix(button('同じ本文', () => addRule(entry, 'body')));
-                row.add_row(exactBody);
-                const phrase = new Adw.EntryRow({title: '本文に含む語句（同じ発信元）'});
-                const addPhrase = button('語句を追加', () => addRule(entry, 'body-contains', phrase.text));
-                addPhrase.sensitive = false;
-                addPhrase.tooltip_text = `1〜${MAX_TEXT}文字の語句を入力してください（空白のみは不可）`;
-                phrase.connect('notify::text', () => {
-                    addPhrase.sensitive = phrase.text.trim().length > 0 && phrase.text.length <= MAX_TEXT;
+                const kinds = [null, 'app', 'title', 'body', 'body-contains'];
+                const choice = new Adw.ComboRow({
+                    title: '以後のバナーと通知音を抑止', title_lines: 0,
+                    model: Gtk.StringList.new(['条件を選択', '同じ発信元',
+                        '同じ発信元＋タイトルが完全一致', '同じ発信元＋本文が完全一致',
+                        '同じ発信元＋本文に語句を含む']),
+                    selected: draft.choice,
                 });
-                phrase.add_suffix(addPhrase);
+                row.add_row(choice);
+                const phrase = new Adw.EntryRow({title: '本文に含む語句', text: draft.phrase});
                 row.add_row(phrase);
+                const confirmation = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL,
+                    spacing: 12, margin_top: 12, margin_bottom: 12,
+                    margin_start: 12, margin_end: 12});
+                const preview = new Gtk.Label({wrap: true, xalign: 0, selectable: true});
+                confirmation.append(preview);
+                const save = button('抑止条件の保存', () => {
+                    const kind = kinds[choice.selected];
+                    if (!kind || !save.sensitive)
+                        return;
+                    addRule(entry, kind, kind === 'body-contains' ? phrase.text : entry.body);
+                    window.add_toast(new Adw.Toast({title: '保存しました。以後の通知に適用します。'}));
+                });
+                save.halign = Gtk.Align.END;
+                save.add_css_class('suggested-action');
+                confirmation.append(save);
+                row.add_row(confirmation);
+                const updateDraft = () => {
+                    draft.choice = choice.selected;
+                    draft.phrase = phrase.text;
+                    const kind = kinds[choice.selected];
+                    choice.tooltip_text = choice.model.get_string(choice.selected);
+                    phrase.visible = kind === 'body-contains';
+                    save.sensitive = Boolean(kind) && (kind !== 'body-contains' ||
+                        (phrase.text.trim().length > 0 && phrase.text.length <= MAX_TEXT));
+                    let detail = '';
+                    if (kind === 'title')
+                        detail = `タイトルが「${entry.title || '（なし）'}」と完全一致する`;
+                    else if (kind === 'body')
+                        detail = `本文が「${entry.body || '（なし）'}」と完全一致する`;
+                    else if (kind === 'body-contains')
+                        detail = `本文に「${phrase.text}」を含む`;
+                    preview.label = kind ?
+                        `発信元が「${entry.app}」で、${detail || 'すべての'}通知を抑止します。履歴には残ります。` +
+                        (kind === 'body-contains' ? `\n大文字・小文字や空白を区別します。1〜${MAX_TEXT}文字（空白のみは不可）。` : '') :
+                        '条件を選んで内容を確認し、「抑止条件の保存」を押してください。選択だけでは適用されません。';
+                };
+                choice.connect('notify::selected', updateDraft);
+                phrase.connect('notify::text', updateDraft);
+                updateDraft();
                 historyGroup.add(row);
             }
             if (!visible.length)
@@ -103,8 +139,8 @@ export default class JournalPreferences extends ExtensionPreferences {
         const renderRules = () => {
             if (rulesGroup)
                 rulesPage.remove(rulesGroup);
-            rulesGroup = new Adw.PreferencesGroup({title: 'サプレス条件',
-                description: 'スイッチをオフにすると、以後の表示を再開します。「削除」は条件自体を消します。通知履歴は消えません。標準の通知設定は変更しません。重要な通知も条件に一致すれば対象です。本文の語句は大文字・小文字や空白を区別します。'});
+            rulesGroup = new Adw.PreferencesGroup({title: '保存された抑止条件',
+                description: '保存された条件のどれかに一致すると抑止します。スイッチをオフにすると、その条件による抑止を解除します。「削除」は条件自体を消します。通知履歴は消えません。標準の通知設定は変更しません。重要な通知も条件に一致すれば対象です。本文の語句は大文字・小文字や空白を区別します。'});
             rulesPage.add(rulesGroup);
             const rules = currentRules();
             for (const rule of rules) {
@@ -133,7 +169,7 @@ export default class JournalPreferences extends ExtensionPreferences {
                 rulesGroup.add(row);
             }
             if (!rules.length)
-                rulesGroup.add(new Adw.ActionRow({title: 'サプレス条件はありません',
+                rulesGroup.add(new Adw.ActionRow({title: '保存された抑止条件はありません',
                     subtitle: '通知履歴を開き、対象の通知から追加できます。'}));
         };
         const load = (force = false) => {

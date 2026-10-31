@@ -25,58 +25,79 @@ function descendants(widget) {
         result.push(...descendants(child));
     return result;
 }
-let widgets = descendants(window);
-const action = widgets.find(w => w instanceof Gtk.Button && w.label === '同じタイトル');
-if (!action) throw new Error('history action not found');
-action.emit('clicked');
-if (JSON.parse(testSettings.get_string('rules')).length !== 1)
-    throw new Error('rule not saved from history');
-widgets = descendants(window);
-const toggle = widgets.find(w => w instanceof Adw.SwitchRow);
-if (!toggle) throw new Error('rule toggle not found');
-toggle.active = false;
-if (JSON.parse(testSettings.get_string('rules'))[0].enabled !== false)
-    throw new Error('rule not disabled');
+
 const findButton = label => descendants(window).find(w => w instanceof Gtk.Button && w.label === label);
-findButton('同じ本文').emit('clicked');
-let rules = JSON.parse(testSettings.get_string('rules'));
-if (!rules.some(r => r.kind === 'body' && typeof r.body === 'string'))
-    throw new Error('exact body rule not saved');
-let phrase = descendants(window).find(w => w instanceof Adw.EntryRow);
-if (findButton('語句を追加').sensitive) throw new Error('empty phrase enabled');
-phrase.text = '   ';
-if (findButton('語句を追加').sensitive) throw new Error('blank phrase enabled');
-phrase.text = '特定の語句';
-findButton('語句を追加').emit('clicked');
-rules = JSON.parse(testSettings.get_string('rules'));
-if (!rules.some(r => r.kind === 'body-contains' && r.body === '特定の語句'))
-    throw new Error('phrase not saved');
+const combo = () => descendants(window).find(w => w instanceof Adw.ComboRow);
+const phrase = () => descendants(window).find(w => w instanceof Adw.EntryRow);
+const savedRules = () => JSON.parse(testSettings.get_string('rules'));
+const assert = (ok, text) => { if (!ok) throw new Error(text); };
+assert(combo().selected === 0, 'initial placeholder');
+assert(!findButton('抑止条件の保存').sensitive && !phrase().visible, 'initial save disabled / phrase hidden');
+combo().selected = 2;
+assert(savedRules().length === 0, 'selection must not save');
+assert(findButton('抑止条件の保存').sensitive && !phrase().visible, 'title selection');
+findButton('抑止条件の保存').emit('clicked');
+assert(savedRules().length === 1 && savedRules()[0].kind === 'title', 'save title');
+let toggle = descendants(window).find(w => w instanceof Adw.SwitchRow);
+toggle.active = false;
+assert(savedRules()[0].enabled === false, 'toggle off');
+combo().selected = 3;
+assert(savedRules().length === 1, 'body selection must not save');
+findButton('抑止条件の保存').emit('clicked');
+assert(savedRules().some(r => r.kind === 'body'), 'save exact body');
+combo().selected = 4;
+assert(phrase().visible && !findButton('抑止条件の保存').sensitive, 'substring requires phrase');
+phrase().text = '   ';
+assert(!findButton('抑止条件の保存').sensitive, 'blank phrase rejected');
+phrase().text = '特定の語句';
+assert(findButton('抑止条件の保存').sensitive && savedRules().length === 2, 'typing must not save');
+findButton('更新').emit('clicked');
+assert(combo().selected === 4 && phrase().text === '特定の語句', 'refresh retains draft');
+combo().selected = 1;
+assert(!phrase().visible, 'phrase hidden for other kinds');
+combo().selected = 4;
+findButton('抑止条件の保存').emit('clicked');
+assert(savedRules().some(r => r.kind === 'body-contains' && r.body === '特定の語句'), 'save substring');
+// Re-saving must not duplicate a rule.
+findButton('抑止条件の保存').emit('clicked');
+assert(savedRules().length === 3, 'deduplicate save');
+combo().selected = 1;
+findButton('抑止条件の保存').emit('clicked');
+assert(savedRules().some(r => r.kind === 'app'), 'save source rule');
 const bodyToggle = descendants(window).find(w => w instanceof Adw.SwitchRow &&
     w.subtitle === '本文に含む語句：特定の語句');
 bodyToggle.active = false;
-if (JSON.parse(testSettings.get_string('rules')).find(r => r.kind === 'body-contains').enabled)
-    throw new Error('body rule resume failed');
-print('PASS: preferences exact body, phrase input validation, saved rules and resume');
+assert(!savedRules().find(r => r.kind === 'body-contains').enabled, 'resume body rule');
+print('PASS: dropdown selection/typing never saves; four rule types, validation, draft retention, deduplication, toggles');
 const historyPath = `${GLib.get_user_data_dir()}/notification-journal/history.json`;
 const [, beforeHistory] = Gio.File.new_for_path(historyPath).load_contents(null);
-const oldRules = JSON.parse(testSettings.get_string('rules'));
-// Delete a disabled rule and retain the others, including their enabled states.
+const oldRules = savedRules();
 const disabledRow = descendants(window).find(w => w instanceof Adw.SwitchRow &&
     w.subtitle === '本文に含む語句：特定の語句');
 const remove = descendants(disabledRow).find(w => w instanceof Gtk.Button && w.label === '削除');
 remove.emit('clicked');
-let remaining = JSON.parse(testSettings.get_string('rules'));
-if (JSON.stringify(remaining) !== JSON.stringify(oldRules.filter(r => r.kind !== 'body-contains')))
-    throw new Error('delete modified unrelated rules');
-// Delete all remaining rules (including an enabled rule).
-while ((remaining = JSON.parse(testSettings.get_string('rules'))).length)
+assert(JSON.stringify(savedRules()) === JSON.stringify(oldRules.filter(r => r.kind !== 'body-contains')),
+    'delete preserves other rules');
+while (savedRules().length)
     findButton('削除').emit('clicked');
-if (!descendants(window).some(w => w instanceof Adw.ActionRow && w.title === 'サプレス条件はありません'))
-    throw new Error('empty rules state missing');
+assert(descendants(window).some(w => w instanceof Adw.ActionRow && w.title === '保存された抑止条件はありません'),
+    'empty state');
 const [, afterHistory] = Gio.File.new_for_path(historyPath).load_contents(null);
-if (new TextDecoder().decode(beforeHistory) !== new TextDecoder().decode(afterHistory))
-    throw new Error('deleting rules altered notification history');
-print('PASS: delete disabled/enabled rules, preserve other rules and history, empty state');
+assert(new TextDecoder().decode(beforeHistory) === new TextDecoder().decode(afterHistory), 'history preserved');
+print('PASS: delete enabled/disabled rules, preserve other rules and history, empty state');
+if (GLib.getenv('JOURNAL_TEST_SCREENSHOT')) {
+    descendants(window).find(w => w instanceof Adw.ExpanderRow).expanded = true;
+    combo().selected = 4;
+    phrase().text = 'バックアップ';
+    window.present();
+    const loop = new GLib.MainLoop(null, false);
+    GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, () => { loop.quit(); return GLib.SOURCE_REMOVE; });
+    loop.run();
+    const paintable = new Gtk.WidgetPaintable({widget: window});
+    const snapshot = new Gtk.Snapshot();
+    paintable.snapshot(snapshot, window.get_width(), window.get_height());
+    const texture = window.get_renderer().render_texture(snapshot.to_node(), null);
+    texture.save_to_png(GLib.getenv('JOURNAL_TEST_SCREENSHOT'));
+}
 window.emit('close-request');
 window.destroy();
-print('PASS: preferences history action, rule persistence, resume toggle');
