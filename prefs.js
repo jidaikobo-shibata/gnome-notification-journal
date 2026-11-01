@@ -36,6 +36,7 @@ export default class JournalPreferences extends ExtensionPreferences {
         let historyGroup = null;
         let rulesGroup = null;
         let lastSnapshot = '';
+        let pendingHistoryRender = false;
         let entries = [];
         const drafts = new Map();
         let liveIds = new Set();
@@ -47,14 +48,28 @@ export default class JournalPreferences extends ExtensionPreferences {
             if (kind === 'body-contains' && (!body.trim() || body.length > MAX_TEXT))
                 return;
             const rules = currentRules();
-            const existing = rules.find(r => r.appKey === entry.appKey && r.kind === kind &&
-                (kind === 'app' || (kind === 'title' ? r.title === entry.title : r.body === body)));
-            if (existing)
+            const existing = rules.find(r => {
+                if (r.appKey !== entry.appKey || r.kind !== kind)
+                    return false;
+                if (kind === 'app') return true;
+                if (kind === 'title')
+                    return r.titleHash && entry.titleHash ? r.titleHash === entry.titleHash :
+                        !entry.titleTruncated && r.title === entry.title;
+                if (kind === 'body' && r.bodyHash && entry.bodyHash)
+                    return r.bodyHash === entry.bodyHash;
+                return (kind === 'body-contains' || !entry.bodyTruncated) && r.body === body;
+            });
+            if (existing) {
                 existing.enabled = true;
+                if (kind === 'title' && entry.titleHash) existing.titleHash = entry.titleHash;
+                if (kind === 'body' && entry.bodyHash) existing.bodyHash = entry.bodyHash;
+            }
             else
                 rules.push({id: GLib.uuid_string_random(), enabled: true,
                     appKey: entry.appKey, app: entry.app, kind, title: entry.title,
-                    ...(['body', 'body-contains'].includes(kind) ? {body} : {})});
+                    ...(['body', 'body-contains'].includes(kind) ? {body} : {}),
+                    ...(kind === 'title' && entry.titleHash ? {titleHash: entry.titleHash} : {}),
+                    ...(kind === 'body' && entry.bodyHash ? {bodyHash: entry.bodyHash} : {})});
             writeRules(rules);
         };
         const button = (label, action) => {
@@ -63,6 +78,15 @@ export default class JournalPreferences extends ExtensionPreferences {
             return widget;
         };
         const renderHistory = () => {
+            const focus = window.get_focus();
+            // Keep the actual input widget and its selection/caret intact while
+            // typing. Apply deferred updates on the next tick after leaving it.
+            if (historyGroup && focus?.is_ancestor(historyGroup) &&
+                focus.get_ancestor(Adw.EntryRow.$gtype)) {
+                pendingHistoryRender = true;
+                return;
+            }
+            pendingHistoryRender = false;
             if (historyGroup)
                 historyPage.remove(historyGroup);
             const query = search.text.toLocaleLowerCase();
@@ -80,7 +104,7 @@ export default class JournalPreferences extends ExtensionPreferences {
                 const row = new Adw.ExpanderRow({
                     expanded: draft.expanded,
                     subtitle_lines: 0,
-                    title: fieldLabel('タイトル') + GLib.markup_escape_text(entry.title || '（なし）', -1),
+                    title: fieldLabel('タイトル') + GLib.markup_escape_text(entry.title || '（なし）', -1) + (entry.titleTruncated ? '（末尾省略）' : ''),
                     subtitle: GLib.markup_escape_text(
                         `発信元：${entry.app}\n発信元の識別子：${entry.appKey}\n${entry.timeEstimated ? '補完日時（受信日時不明）' : '受信日時'}：${time}`, -1),
                     use_markup: true,
@@ -97,9 +121,10 @@ export default class JournalPreferences extends ExtensionPreferences {
                 }
                 row.connect('notify::expanded', () => { draft.expanded = row.expanded; });
                 const body = new Gtk.Label({
-                    label: fieldLabel('本文') + GLib.markup_escape_text(entry.body || '（なし）', -1),
+                    label: fieldLabel('本文') + GLib.markup_escape_text(entry.body || '（なし）', -1) + (entry.bodyTruncated ? '（末尾省略）' : ''),
                     use_markup: true,
-                    wrap: true, selectable: true, xalign: 0, margin_top: 12,
+                    wrap: true, wrap_mode: Pango.WrapMode.WORD_CHAR, max_width_chars: 70,
+                    selectable: true, xalign: 0, margin_top: 12,
                     margin_bottom: 12, margin_start: 12, margin_end: 12});
                 row.add_row(body);
                 const desktopId = desktopIdFor(entry);
@@ -164,7 +189,8 @@ export default class JournalPreferences extends ExtensionPreferences {
                 const confirmation = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL,
                     spacing: 12, margin_top: 12, margin_bottom: 12,
                     margin_start: 12, margin_end: 12});
-                const preview = new Gtk.Label({wrap: true, xalign: 0, selectable: true});
+                const preview = new Gtk.Label({wrap: true, wrap_mode: Pango.WrapMode.WORD_CHAR,
+                    max_width_chars: 70, xalign: 0, selectable: true});
                 confirmation.append(preview);
                 const save = button('抑止条件の保存', () => {
                     const kind = kinds[choice.selected];
@@ -187,9 +213,11 @@ export default class JournalPreferences extends ExtensionPreferences {
                         (phrase.text.trim().length > 0 && phrase.text.length <= MAX_TEXT));
                     let detail = '';
                     if (kind === 'title')
-                        detail = `タイトルが「${entry.title || '（なし）'}」と完全一致する`;
+                        detail = entry.titleTruncated ? 'タイトル全体がこの通知と完全一致する（表示は末尾省略）' :
+                            `タイトルが「${entry.title || '（なし）'}」と完全一致する`;
                     else if (kind === 'body')
-                        detail = `本文が「${entry.body || '（なし）'}」と完全一致する`;
+                        detail = entry.bodyTruncated ? '本文全体がこの通知と完全一致する（表示は末尾省略）' :
+                            `本文が「${entry.body || '（なし）'}」と完全一致する`;
                     else if (kind === 'body-contains')
                         detail = `本文に「${phrase.text}」を含む`;
                     preview.label = kind ?
@@ -275,7 +303,7 @@ export default class JournalPreferences extends ExtensionPreferences {
                 load(true);
         };
         const options = new Adw.PreferencesGroup({title: '履歴の保存',
-            description: '最大2,000件。保存期間を過ぎた記録は、拡張の動作中に削除します。無効化中は記録・定期削除を行いません。'});
+            description: '最大2,000件・24MiB（先に上限に達した場合は古い記録から削除）。保存期間を過ぎた記録は、拡張の動作中に削除します。無効化中は記録・定期削除を行いません。'});
         const hours = new Adw.SpinRow({title: '保存期間（時間）',
             adjustment: new Gtk.Adjustment({lower: 1, upper: 168, step_increment: 1}),
             value: settings.get_int('retention-hours')});
@@ -292,6 +320,8 @@ export default class JournalPreferences extends ExtensionPreferences {
         updateLive();
         const timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 3, () => {
             load();
+            if (pendingHistoryRender)
+                renderHistory();
             updateLive();
             return GLib.SOURCE_CONTINUE;
         });

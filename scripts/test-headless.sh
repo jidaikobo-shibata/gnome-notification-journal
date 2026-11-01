@@ -30,6 +30,8 @@ export LIBGL_ALWAYS_SOFTWARE=1
 printf 'Test artifacts: %s\n' "$sandbox"
 dbus-run-session -- bash -eu -c '
  gsettings set org.gnome.desktop.interface enable-animations false
+ gsettings set org.gnome.mutter dynamic-workspaces false
+ gsettings set org.gnome.desktop.wm.preferences num-workspaces 2
  gsettings set org.gnome.shell disable-user-extensions false
  gsettings set org.gnome.shell enabled-extensions \
    "[\"gnome-notification-journal@jidaikobo.shibata\",\"journal-test@local\"]"
@@ -45,7 +47,10 @@ dbus-run-session -- bash -eu -c '
  cat "$XDG_STATE_HOME/result"
  grep -q "^PASS:" "$XDG_STATE_HOME/result"
  export WAYLAND_DISPLAY=wayland-0
- gnome-extensions prefs gnome-notification-journal@jidaikobo.shibata \
+ gdbus call --session --dest org.gnome.Shell.Extensions \
+   --object-path /org/gnome/Shell/Extensions \
+   --method org.gnome.Shell.Extensions.OpenExtensionPrefs \
+   gnome-notification-journal@jidaikobo.shibata "" "{\"modal\": <false>}" \
    >"$XDG_STATE_HOME/prefs.log" 2>&1 &
  prefs_pid=$!
  for i in $(seq 1 25); do

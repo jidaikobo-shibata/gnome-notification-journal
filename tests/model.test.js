@@ -43,3 +43,12 @@ assert(desktopIdFor({appKey: 'id:sample', desktopId: 'sample.desktop'}) === 'sam
 print('navigation ids: passed persistence, fallback and path validation');
 
 assert(prune([{time: now}, {time: now - 1000}], 24, now)[0].time === now - 1000, 'backfilled history is chronological');
+
+const {contentHash} = await import('../lib/content.js');
+const longBody = 'x'.repeat(4096) + 'tail';
+const full = {appKey:'id:long', title:'title', body:longBody, bodyHash:contentHash(longBody)};
+assert(!matches({appKey:full.appKey,kind:'body',body:longBody.slice(0,4096)}, full), 'old prefix rule is not full equality');
+assert(matches({appKey:full.appKey,kind:'body',body:longBody.slice(0,4096),bodyHash:contentHash(longBody)}, full), 'hash rule matches full body');
+assert(!matches({appKey:full.appKey,kind:'body',body:longBody.slice(0,4096),bodyHash:contentHash(longBody+'changed')}, full), 'hash rule distinguishes hidden suffix');
+assert(matches({appKey:full.appKey,kind:'body-contains',body:'tail'}, full), 'partial match includes omitted suffix');
+print('full text matching: passed exact hashes, legacy exact rules and suffix substrings');

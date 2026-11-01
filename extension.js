@@ -10,6 +10,7 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import {matches, prune, parseRules, MAX_TEXT} from './lib/model.js';
 import {HistoryWriter, readHistory} from './lib/storage.js';
 import {LIVE_PATH, LIVE_XML} from './lib/navigation.js';
+import {contentHash} from './lib/content.js';
 
 export default class NotificationJournal extends Extension {
     enable() {
@@ -145,17 +146,20 @@ export default class NotificationJournal extends Extension {
             const app = String(source.title || '不明な発信元').slice(0, MAX_TEXT);
             const notificationTime = notification.datetime?.to_unix_usec() / 1000;
             const nativeTime = Number.isFinite(notificationTime) ? notificationTime : null;
+            const title = String(notification.title ?? '');
+            const body = String(notification.body ?? '');
             const entry = {
                 id: GLib.uuid_string_random(), time: recovery ? Math.floor(nativeTime ?? Date.now()) : Date.now(),
                 nativeTime,
                 appKey: appId ? `id:${appId.replace(/\.desktop$/, '')}` : `name:${app}`,
                 ...(appId ? {desktopId: `${appId.replace(/\.desktop$/, '')}.desktop`} : {}),
-                app, title: String(notification.title ?? '').slice(0, MAX_TEXT),
-                body: String(notification.body ?? '').slice(0, MAX_TEXT),
+                app, title: title.slice(0, MAX_TEXT), body: body.slice(0, MAX_TEXT),
+                titleHash: contentHash(title), bodyHash: contentHash(body),
+                titleTruncated: title.length > MAX_TEXT, bodyTruncated: body.length > MAX_TEXT,
                 urgency: notification.urgency,
             };
-            const suppressed = this._rules.some(r => matches(r, entry));
-            const signature = JSON.stringify([entry.appKey, entry.title, entry.body, entry.urgency]);
+            const suppressed = this._rules.some(r => matches(r, {...entry, title, body}));
+            const signature = JSON.stringify([entry.appKey, entry.titleHash, entry.bodyHash, entry.urgency]);
             if (recovery && this._notificationIds.has(notification))
                 recovery.used.add(this._notificationIds.get(notification));
             if (this._seen.get(notification) !== signature) {
@@ -164,7 +168,8 @@ export default class NotificationJournal extends Extension {
                 if (recovery) {
                     const objectId = this._notificationIds.get(notification);
                     const sameContent = e => e.appKey === entry.appKey &&
-                        e.title === entry.title && e.body === entry.body && e.urgency === entry.urgency;
+                        (e.titleHash ? e.titleHash === entry.titleHash : e.title === entry.title) &&
+                        (e.bodyHash ? e.bodyHash === entry.bodyHash : e.body === entry.body) && e.urgency === entry.urgency;
                     existing = recovery.candidates.find(e => e.id === objectId && sameContent(e));
                     if (!existing && recovery.cold && nativeTime !== null) {
                         // GNOME updates datetime on idle after changing title/body;
@@ -222,12 +227,12 @@ export default class NotificationJournal extends Extension {
 
     _save() {
         this._entries = prune(this._entries, this._settings.get_int('retention-hours'));
+        this._entries = this._writer.save(this._entries);
         const retained = new Set(this._entries.map(e => e.id));
         for (const [notification, tracked] of this._tracked) {
             if (!retained.has(tracked.id))
                 this._forgetNotification(notification);
         }
-        this._writer.save(this._entries);
     }
 
     disable() {

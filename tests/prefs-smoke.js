@@ -62,6 +62,12 @@ assert(savedRules().length === 0, 'selection must not save');
 assert(findButton('抑止条件の保存').sensitive && !phrase().visible, 'title selection');
 findButton('抑止条件の保存').emit('clicked');
 assert(savedRules().length === 1 && savedRules()[0].kind === 'title', 'save title');
+const legacyRules = savedRules();
+delete legacyRules[0].titleHash;
+testSettings.set_string('rules', JSON.stringify(legacyRules));
+findButton('抑止条件の保存').emit('clicked');
+assert(savedRules().length === 1 && savedRules()[0].titleHash?.length === 64,
+    're-saving legacy exact rule upgrades hash without duplicates');
 let toggle = descendants(window).find(w => w instanceof Adw.SwitchRow);
 toggle.active = false;
 assert(savedRules()[0].enabled === false, 'toggle off');
@@ -69,6 +75,7 @@ combo().selected = 3;
 assert(savedRules().length === 1, 'body selection must not save');
 findButton('抑止条件の保存').emit('clicked');
 assert(savedRules().some(r => r.kind === 'body'), 'save exact body');
+assert(savedRules().find(r => r.kind === 'body').bodyHash?.length === 64, 'exact body rule stores full text hash');
 combo().selected = 4;
 assert(phrase().visible && !findButton('抑止条件の保存').sensitive, 'substring requires phrase');
 phrase().text = '   ';
@@ -151,6 +158,34 @@ if (GLib.getenv('JOURNAL_TEST_SCREENSHOT')) {
 
 }
 window.present();
+await wait(250);
+combo().selected = 4;
+phrase().text = 'audit editing phrase';
+phrase().grab_focus();
+await wait(100);
+const originalInput = phrase();
+originalInput.select_region(1, 5);
+const beforeSelection = originalInput.get_selection_bounds();
+const auditHistoryFile = Gio.File.new_for_path(historyPath);
+const [, auditBytes] = auditHistoryFile.load_contents(null);
+const auditHistory = JSON.parse(new TextDecoder().decode(auditBytes));
+auditHistory.entries.push({...auditHistory.entries.at(-1), id:'audit-refresh', title:'audit refresh notification', time:Date.now()});
+GLib.file_set_contents(historyPath, JSON.stringify(auditHistory));
+await wait(4000);
+const afterFocus = window.get_focus();
+assert(phrase() === originalInput, 'automatic refresh preserves actual input widget');
+assert(afterFocus === originalInput || afterFocus?.get_ancestor(Adw.EntryRow.$gtype) === originalInput,
+    'automatic refresh preserves input focus');
+assert(JSON.stringify(originalInput.get_selection_bounds()) === JSON.stringify(beforeSelection),
+    'automatic refresh preserves input selection');
+assert(!descendants(window).some(w => w instanceof Adw.ExpanderRow && w.title.includes('audit refresh notification')),
+    'defer history redraw while typing');
+// Save remains available without requiring the user to re-focus or retype.
+findButton('抑止条件の保存').grab_focus();
+await wait(4000);
+assert(descendants(window).some(w => w instanceof Adw.ExpanderRow && w.title.includes('audit refresh notification')),
+    'apply deferred update after leaving input');
+print('PASS: auto refresh preserves input widget, focus and selection; deferred updates applied after editing');
 const closeLoop = new GLib.MainLoop(null, false);
 GLib.timeout_add(GLib.PRIORITY_DEFAULT, 100, () => { closeLoop.quit(); return GLib.SOURCE_REMOVE; });
 closeLoop.run();

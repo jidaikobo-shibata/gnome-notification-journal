@@ -133,6 +133,26 @@ export default class TestDriver extends Extension {
         navigationSource.addNotification(fixture);
         assert(extension._entries.at(-1).suppressed, 'suppressed notification retains native action');
         settings.set_string('rules', '[]');
+        const prefix = 'x'.repeat(4096);
+        settings.set_string('rules', JSON.stringify([{id:'legacy-exact', appKey:'name:JournalTest',kind:'body',body:prefix}]));
+        const longFirst = send('long full text', prefix + 'A');
+        assert(!extension._entries.at(-1).suppressed, 'do not suppress a different omitted suffix');
+        const longEntry = extension._entries.at(-1);
+        assert(longEntry.bodyTruncated && longEntry.body.length === 4096, 'display remains bounded');
+        settings.set_string('rules', JSON.stringify([{id:'hash-exact', appKey:'name:JournalTest',kind:'body',body:longEntry.body,bodyHash:longEntry.bodyHash}]));
+        longFirst.body = prefix + 'B';
+        longFirst.acknowledged = true;
+        longFirst.acknowledged = false;
+        assert(extension._entries.at(-1).bodyHash !== longEntry.bodyHash && !extension._entries.at(-1).suppressed,
+            'suffix-only update recorded and not suppressed by full exact rule');
+        const exactLong = send('long full text', prefix + 'A');
+        assert(!queued(exactLong) && extension._entries.at(-1).suppressed, 'full exact hash suppresses correct notification');
+        const otherLong = send('long full text', prefix + 'C');
+        assert(!extension._entries.at(-1).suppressed, 'same prefix does not suppress different full body');
+        settings.set_string('rules', JSON.stringify([{id:'suffix', appKey:'name:JournalTest',kind:'body-contains',body:'hidden phrase'}]));
+        const suffix = send('long partial', prefix + 'hidden phrase');
+        assert(!queued(suffix) && extension._entries.at(-1).suppressed, 'substring in omitted suffix suppresses');
+        settings.set_string('rules', '[]');
         const delay = ms => new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
             resolve(); return GLib.SOURCE_REMOVE;
         }));
@@ -253,7 +273,11 @@ export default class TestDriver extends Extension {
         const count = () => global.get_window_actors().filter(actor =>
             actor.meta_window.get_title() === 'Notification Journal').length;
         const initialCount = count();
-        await delay(500);
+        for (let i = 0; i < 80; i++) {
+            if (preferences.get_compositor_private()?.mapped && preferences.can_minimize()) break;
+            await delay(100);
+        }
+        if (!preferences.can_minimize()) throw new Error(`preferences did not finish mapping: mapped=${preferences.get_compositor_private()?.mapped}, type=${preferences.get_window_type()}, rect=${JSON.stringify(preferences.get_frame_rect())}, focus=${global.display.focus_window?.get_title()}, minimized=${preferences.minimized}`);
         preferences.minimize();
         await delay(100);
         await extension._openPreferencesSafely();
@@ -262,7 +286,7 @@ export default class TestDriver extends Extension {
             throw new Error(`existing preferences not restored and focused: minimized=${preferences.minimized}, focus=${global.display.focus_window?.get_title()}`);
         const manager = global.workspace_manager;
         const initialWorkspace = preferences.get_workspace();
-        const target = manager.append_new_workspace(false, global.get_current_time());
+        const target = manager.get_workspace_by_index(initialWorkspace.index() === 0 ? 1 : 0);
         preferences.change_workspace(target);
         await delay(100);
         await extension._openPreferencesSafely();

@@ -1,0 +1,25 @@
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import {HistoryWriter, readHistory, fitHistory, MAX_HISTORY_BYTES} from '../lib/storage.js';
+const assert = (ok, message) => { if (!ok) throw new Error(message); };
+const entries = Array.from({length:1100}, (_,i) => ({id:`large-${i}`,time:Date.now(),appKey:'name:test',app:'test',title:'あ'.repeat(4096),body:'あ'.repeat(4096)}));
+const bytes = text => new TextEncoder().encode(text).length;
+const original = JSON.stringify({version:1,entries});
+assert(bytes(original) > MAX_HISTORY_BYTES, 'reproduce oversized history');
+const fitted = fitHistory(entries);
+assert(bytes(fitted.serialized) <= MAX_HISTORY_BYTES, 'UTF-8 capacity bound');
+assert(fitted.entries.length < entries.length && fitted.entries.at(-1).id === entries.at(-1).id, 'keep newest records');
+const directory = GLib.dir_make_tmp('notification-journal-storage-test.XXXXXX');
+const file = Gio.File.new_for_path(`${directory}/history.json`);
+GLib.file_set_contents(file.get_path(), original);
+assert(readHistory(file).length === fitted.entries.length, 'legacy oversized file can be recovered');
+const errors = [];
+const writer = new HistoryWriter(e=>errors.push(e),file);
+const retained = writer.save(entries);
+while(writer.writing) await new Promise(resolve=>GLib.timeout_add(GLib.PRIORITY_DEFAULT,10,()=>{resolve();return GLib.SOURCE_REMOVE;}));
+assert(!errors.length, 'write succeeds');
+assert(file.query_info('standard::size',0,null).get_size() <= MAX_HISTORY_BYTES,'written file can be read at next startup');
+assert(readHistory(file).length === retained.length, 'round trip without startup failure');
+for (const budget of [26,60,100,200])
+    assert(bytes(fitHistory([{id:'one'},{id:'two'}],budget).serialized) <= budget,'boundary byte budget');
+print('storage: passed large multibyte history, UTF-8 byte bounds, legacy recovery and round trip');
