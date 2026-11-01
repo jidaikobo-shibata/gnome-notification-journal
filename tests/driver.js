@@ -133,7 +133,103 @@ export default class TestDriver extends Extension {
         navigationSource.addNotification(fixture);
         assert(extension._entries.at(-1).suppressed, 'suppressed notification retains native action');
         settings.set_string('rules', '[]');
-        this.result('PASS: application id persistence, IPC action, stale action refusal, history retention;  direct panel activation by click/keyboard; body exact/substring suppression, history, source isolation, resume;  banner, click retention, suppressed history, title isolation, resume, updates');
+        const delay = ms => new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+            resolve(); return GLib.SOURCE_REMOVE;
+        }));
+        const notify = async title => {
+            const process = Gio.Subprocess.new(['/usr/bin/notify-send', title, 'restic-style notify-send'],
+                Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_PIPE);
+            await new Promise((resolve, reject) => process.wait_check_async(null, (child, result) => {
+                try { child.wait_check_finish(result); resolve(); } catch (e) { reject(e); }
+            }));
+            await delay(100);
+        };
+        await notify('restic normal probe');
+        assert(extension._entries.some(e => e.title === 'restic normal probe'), 'real notify-send capture');
+        settings.set_string('rules', JSON.stringify([{id: 'locked', appKey: 'name:notify-send',
+            kind: 'title', title: 'restic locked probe', enabled: true}]));
+        Main.sessionMode.pushMode('unlock-dialog');
+        await delay(300);
+        assert(extension._settings && !extension._button.visible, 'keep recorder alive, hide panel icon while locked');
+        let lockedOpenCount = 0;
+        extension.openPreferences = () => { lockedOpenCount++; };
+        extension._clickGesture.emit('recognize');
+        extension._onPanelKeyPress({get_key_symbol: () => Clutter.KEY_Return});
+        extension.openPreferences = openPreferences;
+        assert(lockedOpenCount === 0, 'cannot open preferences while locked');
+        assert((await liveCall('ListNotifications')).length === 0, 'do not expose native actions while locked');
+        const fixtureId = extension._entries.find(e => e.title === 'navigation fixture').id;
+        assert(!(await liveCall('ActivateNotification', fixtureId)), 'cannot activate notification while locked');
+        await notify('restic locked probe');
+        const locked = extension._entries.find(e => e.title === 'restic locked probe');
+        assert(locked && locked.suppressed === true && !locked.recovered, 'record and suppress real notify-send during lock');
+        Main.sessionMode.popMode('unlock-dialog');
+        await delay(300);
+        assert(extension._button.visible, 'restore panel icon after unlock');
+        assert(extension._entries.filter(e => e.title === 'restic locked probe').length === 1, 'unlock does not duplicate captured notification');
+        settings.set_string('rules', '[]');
+        await delay(200); // Finish asynchronous storage writes before simulated restart.
+        const clockSource = new MessageTray.Source({title: 'DelayedClock'});
+        Main.messageTray.add(clockSource);
+        const clockNotification = new MessageTray.Notification({source: clockSource,
+            title: 'updated native clock probe', body: 'initial',
+            datetime: GLib.DateTime.new_from_unix_local(Math.floor(Date.now() / 1000) - 1800)});
+        clockSource.addNotification(clockNotification);
+        clockNotification.body = 'updated';
+        clockNotification.acknowledged = true;
+        clockNotification.acknowledged = false;
+        await delay(200);
+        const replacementSource = new MessageTray.Source({title: 'RecoveryReplacement'});
+        Main.messageTray.add(replacementSource);
+        const replacementTime = GLib.DateTime.new_from_unix_local(Math.floor(Date.now() / 1000) - 60);
+        const replaced = new MessageTray.Notification({source: replacementSource,
+            title: 'same content new occurrence', body: 'identical', datetime: replacementTime});
+        replacementSource.addNotification(replaced);
+        await delay(150);
+        const knownIds = new Set(extension._entries.map(e => e.id));
+        extension.disable();
+        replaced.destroy();
+        const newReplacementSource = new MessageTray.Source({title: 'RecoveryReplacement'});
+        Main.messageTray.add(newReplacementSource);
+        newReplacementSource.addNotification(new MessageTray.Notification({source: newReplacementSource,
+            title: 'same content new occurrence', body: 'identical', datetime: replacementTime}));
+        await notify('restic paused probe');
+        const recoverySource = new MessageTray.Source({title: 'RecoveryRepeat'});
+        Main.messageTray.add(recoverySource);
+        const oldTime = Math.floor(Date.now() / 1000) - 300;
+        for (let i = 0; i < 2; i++) {
+            recoverySource.addNotification(new MessageTray.Notification({source: recoverySource,
+                title: 'identical repeated notification', body: 'same body',
+                datetime: GLib.DateTime.new_from_unix_local(oldTime)}));
+        }
+        settings.set_string('rules', JSON.stringify([{id: 'paused', appKey: 'name:notify-send',
+            kind: 'title', title: 'restic paused probe', enabled: true}]));
+        extension.enable();
+        await delay(200);
+        const recovered = extension._entries.find(e => e.title === 'restic paused probe');
+        assert(recovered?.recovered && recovered.suppressed === null, 'backfill does not invent suppression state');
+        assert(recovered.nativeTime !== null && recovered.time === Math.floor(recovered.nativeTime), 'preserve native receive time');
+        assert(extension._entries.filter(e => e.title === 'identical repeated notification').length === 2,
+            'keep separate identical notifications during backfill');
+        assert(extension._entries.filter(e => e.title === 'identical repeated notification').every(e => e.time === oldTime * 1000),
+            'preserve old receive time and chronology');
+        for (const id of knownIds)
+            assert(extension._entries.some(e => e.id === id), 'retain known history ids');
+        assert(extension._entries.filter(e => e.title === 'same content new occurrence').length === 2,
+            'new object during pause is not merged with removed notification');
+        const count = extension._entries.length;
+        extension._backfill();
+        assert(extension._entries.length === count, 'repeated backfill idempotent');
+        await delay(200);
+        extension.disable();
+        extension._notificationIds = null; // Simulate a fresh Shell with no in-memory identities.
+        extension.enable();
+        await delay(200);
+        assert(extension._entries.length === count, 'persisted timestamp matching prevents duplicates');
+        const recoveryRows = extension._entries.filter(e => e.title === 'identical repeated notification');
+        assert(recoveryRows.length === 2, 'one-to-one matching preserves repeated notifications after restart');
+        settings.set_string('rules', '[]');
+        this.result('PASS: real notify-send during lock, recording/suppression, hidden locked UI and blocked IPC; backfill with timestamps/unknown suppression, duplicate prevention and repeated notifications; original navigation, history and suppression tests');
     }
     disable() {
         if (this._timer) GLib.source_remove(this._timer);

@@ -41,3 +41,5 @@ assert(desktopIdFor({appKey: 'id:sample', desktopId: '/tmp/sample.desktop'}) ===
 assert(desktopIdFor({appKey: 'id:sample', desktopId: '../sample.desktop'}) === null, 'reject traversal');
 assert(desktopIdFor({appKey: 'id:sample', desktopId: 'sample.desktop'}) === 'sample.desktop', 'persisted application id');
 print('navigation ids: passed persistence, fallback and path validation');
+
+assert(prune([{time: now}, {time: now - 1000}], 24, now)[0].time === now - 1000, 'backfilled history is chronological');

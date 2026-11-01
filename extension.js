@@ -18,16 +18,18 @@ export default class NotificationJournal extends Extension {
             this._rules = parseRules(this._settings.get_string('rules'));
             this._entries = prune(readHistory(), this._settings.get_int('retention-hours'));
             this._seen = new WeakMap();
+            this._coldRecovery = !this._notificationIds;
+            this._notificationIds ??= new WeakMap();
             this._live = new Map();
             this._tracked = new Map();
             this._dbus = Gio.DBusExportedObject.wrapJSObject(LIVE_XML, {
                 ListNotificationsAsync: (_params, invocation) => {
-                    invocation.return_value(new GLib.Variant('(as)', [[...this._live.keys()]]));
+                    invocation.return_value(new GLib.Variant('(as)', [Main.sessionMode.isLocked ? [] : [...this._live.keys()]]));
                 },
                 ActivateNotificationAsync: ([id], invocation) => {
                     let opened = false;
                     const notification = this._live.get(id);
-                    if (notification) {
+                    if (notification && !Main.sessionMode.isLocked && Main.sessionMode.allowSettings) {
                         try {
                             notification.activate();
                             opened = true;
@@ -70,10 +72,12 @@ export default class NotificationJournal extends Extension {
                 icon_name: 'document-open-recent-symbolic', style_class: 'system-status-icon',
             }));
             this._clickGesture = new Clutter.ClickGesture();
-            this._clickGesture.connect('recognize', () => this.openPreferences());
+            this._clickGesture.connect('recognize', () => this._openPreferencesSafely());
             this._button.add_action(this._clickGesture);
             this._button.connect('key-press-event', (_button, event) => this._onPanelKeyPress(event));
             Main.panel.addToStatusArea(this.uuid, this._button);
+            this._sessionSignal = Main.sessionMode.connect('updated', () => this._syncSessionMode());
+            this._syncSessionMode();
             this._timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 60, () => {
                 this._save();
                 return GLib.SOURCE_CONTINUE;
@@ -87,18 +91,49 @@ export default class NotificationJournal extends Extension {
 
     _onPanelKeyPress(event) {
         if ([Clutter.KEY_Return, Clutter.KEY_KP_Enter, Clutter.KEY_space].includes(event.get_key_symbol())) {
-            this.openPreferences();
+            this._openPreferencesSafely();
             return Clutter.EVENT_STOP;
         }
         return Clutter.EVENT_PROPAGATE;
     }
 
-    _capture(source, notification) {
+    async _openPreferencesSafely() {
+        if (Main.sessionMode.isLocked || !Main.sessionMode.allowSettings)
+            return;
+        try {
+            await this.openPreferences();
+        } catch (e) {
+            console.error(`Notification Journal preferences: ${e.message}`);
+        }
+    }
+
+    _syncSessionMode() {
+        this._button.visible = !Main.sessionMode.isLocked && Main.sessionMode.allowSettings;
+        this._backfill();
+    }
+
+    _backfill() {
+        // Match each existing record at most once, preserving repeated identical
+        // notifications. Snapshot first so newly imported entries cannot match
+        // another notification in this same pass.
+        const candidates = [...this._entries];
+        const used = new Set();
+        for (const source of Main.messageTray.getSources()) {
+            for (const notification of [...source.notifications])
+                this._capture(source, notification, {candidates, used, cold: this._coldRecovery});
+        }
+        this._coldRecovery = false;
+    }
+
+    _capture(source, notification, recovery = null) {
         try {
             const appId = source.app?.get_id?.() ?? source._appId ?? '';
             const app = String(source.title || '不明な発信元').slice(0, MAX_TEXT);
+            const notificationTime = notification.datetime?.to_unix_usec() / 1000;
+            const nativeTime = Number.isFinite(notificationTime) ? notificationTime : null;
             const entry = {
-                id: GLib.uuid_string_random(), time: Date.now(),
+                id: GLib.uuid_string_random(), time: recovery ? Math.floor(nativeTime ?? Date.now()) : Date.now(),
+                nativeTime,
                 appKey: appId ? `id:${appId.replace(/\.desktop$/, '')}` : `name:${app}`,
                 ...(appId ? {desktopId: `${appId.replace(/\.desktop$/, '')}.desktop`} : {}),
                 app, title: String(notification.title ?? '').slice(0, MAX_TEXT),
@@ -107,12 +142,42 @@ export default class NotificationJournal extends Extension {
             };
             const suppressed = this._rules.some(r => matches(r, entry));
             const signature = JSON.stringify([entry.appKey, entry.title, entry.body, entry.urgency]);
+            if (recovery && this._notificationIds.has(notification))
+                recovery.used.add(this._notificationIds.get(notification));
             if (this._seen.get(notification) !== signature) {
                 this._seen.set(notification, signature);
-                entry.suppressed = suppressed;
-                this._entries.push(entry);
-                this._trackNotification(entry, notification);
-                this._save();
+                let existing = null;
+                if (recovery) {
+                    const objectId = this._notificationIds.get(notification);
+                    const sameContent = e => e.appKey === entry.appKey &&
+                        e.title === entry.title && e.body === entry.body && e.urgency === entry.urgency;
+                    existing = recovery.candidates.find(e => e.id === objectId && sameContent(e));
+                    if (!existing && recovery.cold && nativeTime !== null) {
+                        // GNOME updates datetime on idle after changing title/body;
+                        // the recorded receipt time also covers that delayed update.
+                        const distance = e => Math.min(Math.abs(e.time - nativeTime),
+                            Math.abs((e.nativeTime ?? e.time) - nativeTime));
+                        existing = recovery.candidates.filter(e => !recovery.used.has(e.id) &&
+                            sameContent(e) && distance(e) <= 1000)
+                            .sort((a, b) => distance(a) - distance(b))[0];
+                    }
+                }
+                if (existing) {
+                    recovery.used.add(existing.id);
+                    this._notificationIds.set(notification, existing.id);
+                    this._trackNotification(existing, notification);
+                } else {
+                    entry.suppressed = recovery ? null : suppressed;
+                    if (recovery) {
+                        entry.recovered = true;
+                        entry.recoveredAt = Date.now();
+                        entry.timeEstimated = nativeTime === null;
+                    }
+                    this._entries.push(entry);
+                    this._notificationIds.set(notification, entry.id);
+                    this._trackNotification(entry, notification);
+                    this._save();
+                }
             }
             return suppressed;
         } catch (e) {
@@ -152,6 +217,9 @@ export default class NotificationJournal extends Extension {
     }
 
     disable() {
+        if (this._sessionSignal)
+            Main.sessionMode.disconnect(this._sessionSignal);
+        this._sessionSignal = 0;
         this._dbus?.unexport();
         this._dbus = null;
         if (this._tracked) {

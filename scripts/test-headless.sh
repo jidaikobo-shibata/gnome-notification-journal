@@ -16,7 +16,7 @@ ln -s "$project" "$extensions/gnome-notification-journal@jidaikobo.shibata"
 mkdir "$extensions/journal-test@local"
 cp "$project/tests/driver.js" "$extensions/journal-test@local/extension.js"
 cat > "$extensions/journal-test@local/metadata.json" <<'JSON'
-{"uuid":"journal-test@local","name":"Journal test","description":"Isolated test driver","shell-version":["50"]}
+{"uuid":"journal-test@local","name":"Journal test","description":"Isolated test driver","shell-version":["50"],"session-modes":["user","unlock-dialog"]}
 JSON
 mkdir -p "$XDG_DATA_HOME/applications"
 cat > "$XDG_DATA_HOME/applications/journal-navigation-test.desktop" <<DESKTOP
