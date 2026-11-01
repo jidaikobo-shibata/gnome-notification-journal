@@ -101,10 +101,24 @@ export default class NotificationJournal extends Extension {
         if (Main.sessionMode.isLocked || !Main.sessionMode.allowSettings)
             return;
         try {
+            const window = this._findPreferencesWindow();
+            if (window) {
+                if (window.minimized)
+                    window.unminimize();
+                Main.activateWindow(window, global.get_current_time() || global.display.get_current_time_roundtrip());
+                return;
+            }
             await this.openPreferences();
         } catch (e) {
             console.error(`Notification Journal preferences: ${e.message}`);
         }
+    }
+
+    _findPreferencesWindow() {
+        return global.get_window_actors().map(actor => actor.meta_window).find(window =>
+            window.get_title() === this.metadata.name &&
+            [window.get_gtk_application_id(), window.get_wm_class(), window.get_wm_class_instance()]
+                .includes('org.gnome.Shell.Extensions')) ?? null;
     }
 
     _syncSessionMode() {

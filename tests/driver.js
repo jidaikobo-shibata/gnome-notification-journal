@@ -230,6 +230,50 @@ export default class TestDriver extends Extension {
         assert(recoveryRows.length === 2, 'one-to-one matching preserves repeated notifications after restart');
         settings.set_string('rules', '[]');
         this.result('PASS: real notify-send during lock, recording/suppression, hidden locked UI and blocked IPC; backfill with timestamps/unknown suppression, duplicate prevention and repeated notifications; original navigation, history and suppression tests');
+        this.testPreferencesFocus(extension).catch(e => this.focusResult(`FAIL: ${e.message}\n${e.stack}`));
+    }
+
+    focusResult(text) {
+        GLib.file_set_contents(GLib.build_filenamev([GLib.get_user_state_dir(), 'focus-result']), text);
+    }
+
+    async testPreferencesFocus(extension) {
+        const delay = ms => new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms,
+            () => { resolve(); return GLib.SOURCE_REMOVE; }));
+        let preferences = null;
+        for (let i = 0; i < 150; i++) {
+            preferences = global.get_window_actors().map(actor => actor.meta_window)
+                .find(window => window.get_title() === 'Notification Journal');
+            if (preferences) break;
+            await delay(100);
+        }
+        if (!preferences) throw new Error('preferences window did not appear');
+        if (extension._findPreferencesWindow() !== preferences)
+            throw new Error(`preferences identity mismatch: ${preferences.get_gtk_application_id()} / ${preferences.get_wm_class()} / ${preferences.get_wm_class_instance()}`);
+        const count = () => global.get_window_actors().filter(actor =>
+            actor.meta_window.get_title() === 'Notification Journal').length;
+        const initialCount = count();
+        await delay(500);
+        preferences.minimize();
+        await delay(100);
+        await extension._openPreferencesSafely();
+        await delay(500);
+        if (preferences.minimized || global.display.focus_window !== preferences)
+            throw new Error(`existing preferences not restored and focused: minimized=${preferences.minimized}, focus=${global.display.focus_window?.get_title()}`);
+        const manager = global.workspace_manager;
+        const initialWorkspace = preferences.get_workspace();
+        const target = manager.append_new_workspace(false, global.get_current_time());
+        preferences.change_workspace(target);
+        await delay(100);
+        await extension._openPreferencesSafely();
+        await delay(200);
+        if (manager.get_active_workspace() !== target || global.display.focus_window !== preferences)
+            throw new Error('preferences on another workspace not focused');
+        if (count() !== initialCount) throw new Error('duplicate preferences window created');
+        preferences.change_workspace(initialWorkspace);
+        Main.activateWindow(preferences, global.display.get_current_time_roundtrip());
+        this.focusResult('PASS: existing preferences restored, focused, workspace switched, no duplicate window');
+
     }
     disable() {
         if (this._timer) GLib.source_remove(this._timer);

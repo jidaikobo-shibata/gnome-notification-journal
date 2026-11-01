@@ -29,6 +29,7 @@ unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS SESSION_MANAGER
 export LIBGL_ALWAYS_SOFTWARE=1
 printf 'Test artifacts: %s\n' "$sandbox"
 dbus-run-session -- bash -eu -c '
+ gsettings set org.gnome.desktop.interface enable-animations false
  gsettings set org.gnome.shell disable-user-extensions false
  gsettings set org.gnome.shell enabled-extensions \
    "[\"gnome-notification-journal@jidaikobo.shibata\",\"journal-test@local\"]"
@@ -47,7 +48,12 @@ dbus-run-session -- bash -eu -c '
  gnome-extensions prefs gnome-notification-journal@jidaikobo.shibata \
    >"$XDG_STATE_HOME/prefs.log" 2>&1 &
  prefs_pid=$!
- sleep 4
+ for i in $(seq 1 25); do
+   test ! -f "$XDG_STATE_HOME/focus-result" || break
+   sleep 1
+ done
+ cat "$XDG_STATE_HOME/focus-result"
+ grep -q "^PASS:" "$XDG_STATE_HOME/focus-result"
  gjs -m "$1/tests/prefs-smoke.js" "$1"
  cat "$XDG_STATE_HOME/prefs.log"
  gnome-extensions disable gnome-notification-journal@jidaikobo.shibata
