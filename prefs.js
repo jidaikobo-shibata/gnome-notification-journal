@@ -6,7 +6,7 @@ import Gtk from 'gi://Gtk';
 import Pango from 'gi://Pango';
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 import {prune, parseRules, MAX_TEXT} from './lib/model.js';
-import {readHistory} from './lib/storage.js';
+import {readHistory, historyFile} from './lib/storage.js';
 import {desktopIdFor, callLive} from './lib/navigation.js';
 
 export default class JournalPreferences extends ExtensionPreferences {
@@ -35,7 +35,20 @@ export default class JournalPreferences extends ExtensionPreferences {
         historyPage.add(toolbar);
         let historyGroup = null;
         let rulesGroup = null;
-        let lastSnapshot = '';
+        let lastFileTag = null;
+        let page = 0;
+        let stagedEntries = null;
+        const pageSize = 100;
+        const pager = new Gtk.Box({spacing: 12, margin_top: 8});
+        const previous = new Gtk.Button({label: '前へ'});
+        const pageLabel = new Gtk.Label({hexpand: true});
+        const nextPage = new Gtk.Button({label: '次へ'});
+        pager.append(previous);
+        pager.append(pageLabel);
+        pager.append(nextPage);
+        toolbar.add(pager);
+        const newEntries = new Gtk.Button({visible: false});
+        toolbar.add(newEntries);
         let pendingHistoryRender = false;
         let entries = [];
         const drafts = new Map();
@@ -90,12 +103,17 @@ export default class JournalPreferences extends ExtensionPreferences {
             if (historyGroup)
                 historyPage.remove(historyGroup);
             const query = search.text.toLocaleLowerCase();
-            const visible = entries.filter(e =>
-                `${e.app}\n${e.title}\n${e.body}`.toLocaleLowerCase().includes(query)).reverse();
+            const visible = (query ? entries.filter(e =>
+                `${e.app}\n${e.title}\n${e.body}`.toLocaleLowerCase().includes(query)) : entries).slice().reverse();
+            const pages = Math.max(1, Math.ceil(visible.length / pageSize));
+            page = Math.min(page, pages - 1);
+            previous.sensitive = page > 0;
+            nextPage.sensitive = page < pages - 1;
+            pageLabel.label = `${page + 1} / ${pages}ページ`;
             historyGroup = new Adw.PreferencesGroup({title: `通知 ${visible.length}件`,
-                description: visible.length > 100 ? '最新100件を表示しています。検索で絞り込めます。' : ''});
+                description: visible.length ? `${page * pageSize + 1}〜${Math.min((page + 1) * pageSize, visible.length)}件を表示` : ''});
             historyPage.add(historyGroup);
-            for (const entry of visible.slice(0, 100)) {
+            for (const entry of visible.slice(page * pageSize, (page + 1) * pageSize)) {
                 const time = GLib.DateTime.new_from_unix_local(Math.floor(entry.time / 1000)).format('%m/%d %H:%M:%S');
                 // Escape notification content before adding our presentation markup.
                 const fieldLabel = label => `<span size="small" alpha="65%">${label}：</span>`;
@@ -281,13 +299,24 @@ export default class JournalPreferences extends ExtensionPreferences {
         };
         const load = (force = false) => {
             try {
+                let tag = null;
+                try { tag = historyFile().query_info('etag::value', 0, null).get_attribute_string('etag::value'); }
+                catch { /* Missing/corrupt history is handled by readHistory. */ }
+                if (!force && tag && tag === lastFileTag &&
+                    !(stagedEntries ?? entries).some(e => e.time < Date.now() - settings.get_int('retention-hours') * 3600000))
+                    return;
                 const next = prune(readHistory(), settings.get_int('retention-hours'));
-                const snapshot = JSON.stringify(next);
-                if (force || snapshot !== lastSnapshot) {
-                    lastSnapshot = snapshot;
+                lastFileTag = tag;
+                if (page > 0) {
+                    stagedEntries = next;
+                    const known = new Set(entries.map(e => e.id));
+                    const count = next.filter(e => !known.has(e.id)).length;
+                    newEntries.label = count ? `新着${count}件 — 最新の履歴を表示` : '履歴が更新されました — 最新の履歴を表示';
+                    newEntries.visible = true;
+                } else {
                     entries = next;
-                    renderHistory();
                 }
+                renderHistory();
             } catch (e) {
                 if (historyGroup)
                     historyPage.remove(historyGroup);
@@ -308,17 +337,29 @@ export default class JournalPreferences extends ExtensionPreferences {
             const changed = JSON.stringify([...liveIds].sort()) !== JSON.stringify([...next].sort());
             liveIds = new Set(next);
             if (changed)
-                load(true);
+                renderHistory();
         };
         const options = new Adw.PreferencesGroup({title: '履歴の保存',
-            description: '最大2,000件・24MiB（先に上限に達した場合は古い記録から削除）。保存期間を過ぎた記録は、拡張の動作中に削除します。無効化中は記録・定期削除を行いません。'});
+            description: '最大10,000件・128MiB（先に上限に達した場合は古い記録から削除）。保存期間を過ぎた記録は、拡張の動作中に削除します。無効化中は記録・定期削除を行いません。'});
         const hours = new Adw.SpinRow({title: '保存期間（時間）',
             adjustment: new Gtk.Adjustment({lower: 1, upper: 168, step_increment: 1}),
             value: settings.get_int('retention-hours')});
         hours.connect('notify::value', () => settings.set_int('retention-hours', Math.round(hours.value)));
         options.add(hours);
         optionsPage.add(options);
-        search.connect('search-changed', renderHistory);
+        const applyStaged = () => {
+            if (stagedEntries) entries = stagedEntries;
+            stagedEntries = null;
+            newEntries.visible = false;
+        };
+        previous.connect('clicked', () => {
+            page = Math.max(0, page - 1);
+            if (page === 0) applyStaged();
+            renderHistory();
+        });
+        nextPage.connect('clicked', () => { page++; renderHistory(); });
+        newEntries.connect('clicked', () => { page = 0; applyStaged(); renderHistory(); });
+        search.connect('search-changed', () => { page = 0; applyStaged(); renderHistory(); });
         const changed = settings.connect('changed', () => {
             renderRules();
             load(true);

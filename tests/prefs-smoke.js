@@ -186,6 +186,39 @@ await wait(4000);
 assert(descendants(window).some(w => w instanceof Adw.ExpanderRow && w.title.includes('audit refresh notification')),
     'apply deferred update after leaving input');
 print('PASS: auto refresh preserves input widget, focus and selection; deferred updates applied after editing');
+// Exercise multiple pages and frozen past-page views against the whole history.
+const paginationNow = Date.now() - 1000;
+const paginationEntries = Array.from({length: 230}, (_, i) => ({
+    id: `page-${i}`, time: paginationNow - (229 - i) * 1000,
+    appKey: 'name:pagination', app: 'pagination', title: `page item ${i}`, body: '',
+}));
+const storePageEntries = records => GLib.file_set_contents(historyPath,
+    JSON.stringify({version: 1, entries: records}));
+storePageEntries(paginationEntries);
+await wait(4000);
+const pageRows = () => descendants(window).filter(w => w instanceof Adw.ExpanderRow);
+assert(pageRows().length === 100 && pageRows()[0].title.includes('page item 229'), 'first page newest 100');
+findButton('次へ').emit('clicked');
+assert(pageRows().length === 100 && pageRows()[0].title.includes('page item 129'), 'second page correct range');
+storePageEntries([...paginationEntries, {...paginationEntries[0], id: 'page-new', time: Date.now(), title: 'page new arrival'}]);
+await wait(4000);
+assert(pageRows()[0].title.includes('page item 129'), 'new arrivals do not shift past page');
+const incoming = findButton('新着1件 — 最新の履歴を表示');
+assert(incoming?.visible, 'new arrival count visible');
+findButton('次へ').emit('clicked');
+assert(pageRows().length === 30 && !findButton('次へ').sensitive, 'last page size and bound');
+incoming.emit('clicked');
+assert(pageRows()[0].title.includes('page new arrival'), 'new arrival button returns to latest');
+findButton('次へ').emit('clicked');
+search.text = 'page item 0';
+await wait(300);
+assert(pageRows().length === 1 && pageRows()[0].title.includes('page item 0'), 'search includes oldest page and resets page');
+assert(descendants(window).some(w => w instanceof Gtk.Label && w.label === '1 / 1ページ'), 'search pagination resets');
+search.text = '';
+await wait(300);
+assert(pageRows().length === 100, 'cleared search returns to first page');
+print('PASS: pagination ranges, bounds, whole-history search, stable past page and new arrival navigation');
+storePageEntries(auditHistory.entries); // Restore recorder fixtures for final persistence assertions.
 const closeLoop = new GLib.MainLoop(null, false);
 GLib.timeout_add(GLib.PRIORITY_DEFAULT, 100, () => { closeLoop.quit(); return GLib.SOURCE_REMOVE; });
 closeLoop.run();

@@ -1,6 +1,6 @@
 <schemalist>
   <schema id="org.gnome.shell.extensions.notification-journal" path="/org/gnome/shell/extensions/notification-journal/">
     <key name="rules" type="s"><default>'[]'</default><summary>Suppression rules</summary></key>
-    <key name="retention-hours" type="i"><default>24</default><range min="1" max="168"/><summary>History retention in hours</summary></key>
+    <key name="retention-hours" type="i"><default>168</default><range min="1" max="168"/><summary>History retention in hours</summary></key>
   </schema>
 </schemalist>

@@ -242,6 +242,8 @@ export default class TestDriver extends Extension {
         assert(extension._entries.length === count, 'repeated backfill idempotent');
         await delay(200);
         extension.disable();
+        while (extension._writer.writing || extension._writer.timer) await delay(20);
+        extension._writer = null;
         extension._notificationIds = null; // Simulate a fresh Shell with no in-memory identities.
         extension.enable();
         await delay(200);

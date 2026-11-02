@@ -17,7 +17,8 @@ export default class NotificationJournal extends Extension {
         try {
             this._settings = this.getSettings();
             this._rules = parseRules(this._settings.get_string('rules'));
-            this._entries = prune(readHistory(), this._settings.get_int('retention-hours'));
+            this._entries = prune(this._writer && (this._writer.pending || this._writer.writing)
+                ? this._writer.lastEntries : readHistory(), this._settings.get_int('retention-hours'));
             this._seen = new WeakMap();
             this._coldRecovery = !this._notificationIds;
             this._notificationIds ??= new WeakMap();
@@ -42,7 +43,7 @@ export default class NotificationJournal extends Extension {
                 },
             });
             this._dbus.export(Gio.DBus.session, LIVE_PATH);
-            this._writer = new HistoryWriter(e => console.error(`Notification Journal: ${e.message}`));
+            this._writer ??= new HistoryWriter(e => console.error(`Notification Journal: ${e.message}`));
             this._settingsId = this._settings.connect('changed', () => {
                 try {
                     this._rules = parseRules(this._settings.get_string('rules'));
@@ -259,7 +260,8 @@ export default class NotificationJournal extends Extension {
             this._settings.disconnect(this._settingsId);
         this._settingsId = 0;
         this._settings = null;
-        this._writer = null;
+        this._writer?.stop();
+        // Keep the writer across rapid disable/enable to serialize pending writes.
         this._entries = null;
         this._seen = null;
     }

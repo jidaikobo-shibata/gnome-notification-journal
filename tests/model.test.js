@@ -8,7 +8,7 @@ assert(matches({appKey: entry.appKey, kind: 'title', title: 'Complete'}, entry),
 assert(!matches({appKey: entry.appKey, kind: 'title', title: 'Error'}, entry), 'keep other titles');
 assert(!matches({appKey: entry.appKey, kind: 'app', enabled: false}, entry), 'resume');
 assert(prune([{time: now - 25 * 3600000}, entry], 24, now).length === 1, 'expiry');
-assert(prune(Array.from({length: 2100}, () => entry), 24, now).length === MAX_ENTRIES, 'limit');
+assert(prune(Array.from({length: 10100}, () => entry), 24, now).length === MAX_ENTRIES, 'limit');
 assert(parseRules('[]').length === 0, 'rules');
 let rejected = false;
 try { parseRules('[{}]'); } catch { rejected = true; }
