@@ -97,16 +97,17 @@ export default class JournalPreferences extends ExtensionPreferences {
             historyPage.add(historyGroup);
             for (const entry of visible.slice(0, 100)) {
                 const time = GLib.DateTime.new_from_unix_local(Math.floor(entry.time / 1000)).format('%m/%d %H:%M:%S');
-                // Only our field labels use markup; notification content stays literal.
+                // Escape notification content before adding our presentation markup.
                 const fieldLabel = label => `<span size="small" alpha="65%">${label}：</span>`;
                 const draft = drafts.get(entry.id) ?? {choice: 0, phrase: '', expanded: false};
                 drafts.set(entry.id, draft);
                 const row = new Adw.ExpanderRow({
                     expanded: draft.expanded,
                     subtitle_lines: 0,
-                    title: fieldLabel('タイトル') + GLib.markup_escape_text(entry.title || '（なし）', -1) + (entry.titleTruncated ? '（末尾省略）' : ''),
+                    title: `<b>発信元：${GLib.markup_escape_text(entry.app, -1)}</b>\n` +
+                        fieldLabel('タイトル') + GLib.markup_escape_text(entry.title || '（なし）', -1) + (entry.titleTruncated ? '（末尾省略）' : ''),
                     subtitle: GLib.markup_escape_text(
-                        `発信元：${entry.app}\n発信元の識別子：${entry.appKey}\n${entry.timeEstimated ? '補完日時（受信日時不明）' : '受信日時'}：${time}`, -1),
+                        `発信元の識別子：${entry.appKey}\n${entry.timeEstimated ? '補完日時（受信日時不明）' : '受信日時'}：${time}`, -1),
                     use_markup: true,
                 });
                 if (entry.suppressed) {
@@ -131,6 +132,13 @@ export default class JournalPreferences extends ExtensionPreferences {
                 let appInfo = null;
                 try { appInfo = desktopId ? GioUnix.DesktopAppInfo.new(desktopId) : null; }
                 catch { /* The application may have been uninstalled. */ }
+                const icon = appInfo?.get_icon();
+                const sourceIcon = icon
+                    ? new Gtk.Image({gicon: icon, pixel_size: 32})
+                    : new Gtk.Image({icon_name: 'dialog-information-symbolic', pixel_size: 32});
+                sourceIcon.valign = Gtk.Align.CENTER;
+                sourceIcon.accessible_role = Gtk.AccessibleRole.PRESENTATION;
+                row.add_prefix(sourceIcon);
                 const live = liveIds.has(entry.id);
                 if (appInfo || live) {
                     const navigation = new Adw.ActionRow({title: '発信元を開く',
