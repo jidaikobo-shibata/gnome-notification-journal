@@ -98,7 +98,14 @@ export default class JournalPreferences extends ExtensionPreferences {
         pager.append(previous);
         pager.append(pageLabel);
         pager.append(nextPage);
-        toolbar.add(pager);
+        const pagination = new Adw.PreferencesGroup();
+        pagination.add(pager);
+        historyPage.add(pagination);
+        const appendHistory = group => {
+            historyPage.remove(pagination);
+            historyPage.add(group);
+            historyPage.add(pagination);
+        };
         const newEntries = new Gtk.Button({visible: false});
         toolbar.add(newEntries);
         let pendingHistoryRender = false;
@@ -165,7 +172,7 @@ export default class JournalPreferences extends ExtensionPreferences {
             pageLabel.label = `${page + 1} / ${pages}ページ`;
             historyGroup = new Adw.PreferencesGroup({title: `通知 ${visible.length}件`,
                 description: visible.length ? `${page * pageSize + 1}〜${Math.min((page + 1) * pageSize, visible.length)}件を表示` : ''});
-            historyPage.add(historyGroup);
+            appendHistory(historyGroup);
             for (const entry of visible.slice(page * pageSize, (page + 1) * pageSize)) {
                 const time = GLib.DateTime.new_from_unix_local(Math.floor(entry.time / 1000)).format('%m/%d %H:%M:%S');
                 // Escape notification content before adding our presentation markup.
@@ -377,7 +384,7 @@ export default class JournalPreferences extends ExtensionPreferences {
                 if (historyGroup)
                     historyPage.remove(historyGroup);
                 historyGroup = new Adw.PreferencesGroup({title: '履歴を読み込めません', description: e.message});
-                historyPage.add(historyGroup);
+                appendHistory(historyGroup);
             }
         };
         const updateLive = async () => {
@@ -408,12 +415,18 @@ export default class JournalPreferences extends ExtensionPreferences {
             stagedEntries = null;
             newEntries.visible = false;
         };
+        const showPage = () => {
+            renderHistory();
+            // Reading the next page starts at its first notification.
+            const scroller = pagination.get_ancestor(Gtk.ScrolledWindow.$gtype);
+            scroller?.get_vadjustment().set_value(0);
+        };
         previous.connect('clicked', () => {
             page = Math.max(0, page - 1);
             if (page === 0) applyStaged();
-            renderHistory();
+            showPage();
         });
-        nextPage.connect('clicked', () => { page++; renderHistory(); });
+        nextPage.connect('clicked', () => { page++; showPage(); });
         newEntries.connect('clicked', () => { page = 0; applyStaged(); renderHistory(); });
         search.connect('search-changed', () => { page = 0; applyStaged(); renderHistory(); });
         const changed = settings.connect('changed', () => {
