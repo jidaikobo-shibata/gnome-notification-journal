@@ -16,7 +16,7 @@ const source = new TextDecoder().decode(bytes).replace(
 const temp = GLib.dir_make_tmp('notification-journal-prefs.XXXXXX');
 Gio.File.new_for_path(`${temp}/lib`).make_symbolic_link(`${project}/lib`, null);
 GLib.file_set_contents(`${temp}/prefs.js`, source);
-const {default: Preferences} = await import(`file://${temp}/prefs.js`);
+const {default: Preferences, HistoryRow} = await import(`file://${temp}/prefs.js`);
 const window = new Adw.PreferencesWindow();
 new Preferences().fillPreferencesWindow(window);
 function descendants(widget) {
@@ -30,7 +30,7 @@ function descendants(widget) {
 const wait = ms => new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms,
     () => { resolve(); return GLib.SOURCE_REMOVE; }));
 await wait(250);
-const navigationRow = descendants(window).find(w => w instanceof Adw.ExpanderRow &&
+const navigationRow = descendants(window).find(w => w instanceof HistoryRow &&
     w.title.includes('navigation fixture'));
 if (!navigationRow) throw new Error('navigation fixture not present');
 const navButtons = descendants(navigationRow).filter(w => w instanceof Gtk.Button);
@@ -103,10 +103,10 @@ assert(!savedRules().find(r => r.kind === 'body-contains').enabled, 'resume body
 print('PASS: dropdown selection/typing never saves; four rule types, validation, draft retention, deduplication, toggles');
 search.text = 'NO_MATCH_NOTIFICATION_JOURNAL_TEST';
 await wait(300);
-assert(!descendants(window).some(w => w instanceof Adw.ExpanderRow), 'incremental search filters without a button');
+assert(!descendants(window).some(w => w instanceof HistoryRow), 'incremental search filters without a button');
 search.text = '';
 await wait(300);
-assert(descendants(window).some(w => w instanceof Adw.ExpanderRow), 'clearing search restores entries');
+assert(descendants(window).some(w => w instanceof HistoryRow), 'clearing search restores entries');
 assert(!findButton('更新'), 'refresh button removed');
 print('PASS: incremental search and clear without refresh button');
 
@@ -126,8 +126,9 @@ assert(descendants(window).some(w => w instanceof Adw.ActionRow && w.title === '
 const [, afterHistory] = Gio.File.new_for_path(historyPath).load_contents(null);
 assert(new TextDecoder().decode(beforeHistory) === new TextDecoder().decode(afterHistory), 'history preserved');
 print('PASS: delete enabled/disabled rules, preserve other rules and history, empty state');
-if (GLib.getenv('JOURNAL_TEST_SCREENSHOT')) {
-    descendants(window).find(w => w instanceof Adw.ExpanderRow).expanded = true;
+// Exercise real ComboRow activation even when no screenshot output is requested.
+{
+    descendants(window).find(w => w instanceof HistoryRow).expanded = true;
     combo().selected = 4;
     phrase().text = 'バックアップ';
     window.present();
@@ -138,7 +139,8 @@ if (GLib.getenv('JOURNAL_TEST_SCREENSHOT')) {
     const snapshot = new Gtk.Snapshot();
     paintable.snapshot(snapshot, window.get_width(), window.get_height());
     const texture = window.get_renderer().render_texture(snapshot.to_node(), null);
-    texture.save_to_png(GLib.getenv('JOURNAL_TEST_SCREENSHOT'));
+    if (GLib.getenv('JOURNAL_TEST_SCREENSHOT'))
+        texture.save_to_png(GLib.getenv('JOURNAL_TEST_SCREENSHOT'));
     combo().emit('activate');
     GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => { loop.quit(); return GLib.SOURCE_REMOVE; });
     loop.run();
@@ -152,13 +154,47 @@ if (GLib.getenv('JOURNAL_TEST_SCREENSHOT')) {
     const popupSnapshot = new Gtk.Snapshot();
     popupPaintable.snapshot(popupSnapshot, popup.get_width(), popup.get_height());
     const popupTexture = popup.get_native().get_renderer().render_texture(popupSnapshot.to_node(), null);
-    popupTexture.save_to_png(GLib.getenv('JOURNAL_TEST_SCREENSHOT') + '.popup.png');
+    if (GLib.getenv('JOURNAL_TEST_SCREENSHOT'))
+        popupTexture.save_to_png(GLib.getenv('JOURNAL_TEST_SCREENSHOT') + '.popup.png');
     popup.popdown();
     print('PASS: opened popup shows all four full labels without ellipsis');
 
 }
 window.present();
 await wait(250);
+const copyRow = descendants(window).find(w => w instanceof HistoryRow);
+assert(copyRow && !copyRow.activatable && !copyRow.selectable, 'notification header does not activate on text clicks');
+const headerLabels = descendants(copyRow).filter(w => w instanceof Gtk.Label && w.selectable);
+for (const prefix of ['発信元：', 'タイトル：', '発信元の識別子：', '受信日時：'])
+    assert(headerLabels.some(w => w.get_text().startsWith(prefix)), `selectable header field: ${prefix}`);
+const dateLabel = headerLabels.find(w => w.get_text().startsWith('受信日時：'));
+copyRow.expanded = false;
+dateLabel.grab_focus();
+dateLabel.select_region('受信日時：'.length, -1);
+const dateSelection = dateLabel.get_selection_bounds();
+dateLabel.emit('copy-clipboard');
+const clipboard = window.get_clipboard();
+const copied = await new Promise((resolve, reject) => clipboard.read_text_async(null, (source, result) => {
+    try { resolve(source.read_text_finish(result)); } catch (error) { reject(error); }
+}));
+assert(copied === dateLabel.get_text().slice('受信日時：'.length), 'copy only date/time to clipboard');
+assert(!copyRow.expanded, 'copy does not expand notification');
+const [, copyBytes] = Gio.File.new_for_path(historyPath).load_contents(null);
+const copyHistory = JSON.parse(new TextDecoder().decode(copyBytes));
+copyHistory.entries.push({...copyHistory.entries.at(-1), id: 'copy-refresh', title: 'copy refresh', time: Date.now()});
+GLib.file_set_contents(historyPath, JSON.stringify(copyHistory));
+await wait(4000);
+assert(dateLabel.get_root() === window && JSON.stringify(dateLabel.get_selection_bounds()) === JSON.stringify(dateSelection),
+    'automatic refresh preserves selected header text');
+const disclosure = descendants(copyRow).find(w => w instanceof Gtk.ToggleButton && w.tooltip_text === '通知の詳細を開く');
+assert(disclosure, 'dedicated disclosure button exists');
+disclosure.grab_focus();
+disclosure.emit('clicked');
+assert(copyRow.expanded, 'disclosure opens details');
+disclosure.emit('clicked');
+assert(!copyRow.expanded, 'disclosure closes details');
+disclosure.emit('clicked');
+print('PASS: selectable header fields, date-only clipboard, selection survives refresh, dedicated disclosure');
 combo().selected = 4;
 phrase().text = 'audit editing phrase';
 phrase().grab_focus();
@@ -178,12 +214,12 @@ assert(afterFocus === originalInput || afterFocus?.get_ancestor(Adw.EntryRow.$gt
     'automatic refresh preserves input focus');
 assert(JSON.stringify(originalInput.get_selection_bounds()) === JSON.stringify(beforeSelection),
     'automatic refresh preserves input selection');
-assert(!descendants(window).some(w => w instanceof Adw.ExpanderRow && w.title.includes('audit refresh notification')),
+assert(!descendants(window).some(w => w instanceof HistoryRow && w.title.includes('audit refresh notification')),
     'defer history redraw while typing');
 // Save remains available without requiring the user to re-focus or retype.
 findButton('抑止条件の保存').grab_focus();
 await wait(4000);
-assert(descendants(window).some(w => w instanceof Adw.ExpanderRow && w.title.includes('audit refresh notification')),
+assert(descendants(window).some(w => w instanceof HistoryRow && w.title.includes('audit refresh notification')),
     'apply deferred update after leaving input');
 print('PASS: auto refresh preserves input widget, focus and selection; deferred updates applied after editing');
 // Exercise multiple pages and frozen past-page views against the whole history.
@@ -196,7 +232,7 @@ const storePageEntries = records => GLib.file_set_contents(historyPath,
     JSON.stringify({version: 1, entries: records}));
 storePageEntries(paginationEntries);
 await wait(4000);
-const pageRows = () => descendants(window).filter(w => w instanceof Adw.ExpanderRow);
+const pageRows = () => descendants(window).filter(w => w instanceof HistoryRow);
 assert(pageRows().length === 100 && pageRows()[0].title.includes('page item 229'), 'first page newest 100');
 findButton('次へ').emit('clicked');
 assert(pageRows().length === 100 && pageRows()[0].title.includes('page item 129'), 'second page correct range');

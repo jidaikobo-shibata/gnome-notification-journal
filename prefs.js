@@ -1,5 +1,6 @@
 import Adw from 'gi://Adw';
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
 import GioUnix from 'gi://GioUnix';
 import Gdk from 'gi://Gdk';
 import Gtk from 'gi://Gtk';
@@ -8,6 +9,57 @@ import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/ex
 import {prune, parseRules, MAX_TEXT} from './lib/model.js';
 import {readHistory, historyFile} from './lib/storage.js';
 import {desktopIdFor, callLive} from './lib/navigation.js';
+
+// A non-activatable header lets text selection and disclosure remain independent.
+export const HistoryRow = GObject.registerClass(class HistoryRow extends Gtk.ListBoxRow {
+    _init({title, fields, expanded, onExpanded}) {
+        super._init({activatable: false, selectable: false});
+        this.title = title;
+        const card = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL});
+        this.set_child(card);
+        const header = new Gtk.Box({spacing: 12, margin_top: 12, margin_bottom: 12,
+            margin_start: 12, margin_end: 12});
+        card.append(header);
+        this._prefix = new Gtk.Box({spacing: 6});
+        header.append(this._prefix);
+        const text = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 3, hexpand: true});
+        header.append(text);
+        for (const field of fields) {
+            const label = new Gtk.Label({label: field.markup, use_markup: true, selectable: true,
+                xalign: 0, wrap: true, wrap_mode: Pango.WrapMode.WORD_CHAR,
+                max_width_chars: 60, css_classes: field.secondary ? ['dim-label', 'caption'] : []});
+            text.append(label);
+        }
+        this._suffix = new Gtk.Box({spacing: 6});
+        header.append(this._suffix);
+        this._toggle = new Gtk.ToggleButton({valign: Gtk.Align.CENTER, css_classes: ['flat']});
+        header.append(this._toggle);
+        // Adw.ComboRow actions require a Gtk.ListBox parent.
+        this._details = new Gtk.ListBox({selection_mode: Gtk.SelectionMode.NONE});
+        this._revealer = new Gtk.Revealer({child: this._details});
+        card.append(this._revealer);
+        this._toggle.connect('toggled', () => {
+            const open = this._toggle.active;
+            this._revealer.reveal_child = open;
+            this._toggle.icon_name = open ? 'pan-down-symbolic' : 'pan-end-symbolic';
+            const label = open ? '通知の詳細を閉じる' : '通知の詳細を開く';
+            this._toggle.tooltip_text = label;
+            this._toggle.update_property([Gtk.AccessibleProperty.LABEL], [label]);
+            onExpanded(open);
+        });
+        // Initialize the accessible name and icon even when initially collapsed.
+        this._toggle.icon_name = 'pan-end-symbolic';
+        this._toggle.tooltip_text = '通知の詳細を開く';
+        this._toggle.update_property([Gtk.AccessibleProperty.LABEL], ['通知の詳細を開く']);
+        this.expanded = expanded;
+    }
+
+    get expanded() { return this._toggle.active; }
+    set expanded(value) { this._toggle.active = value; }
+    add_prefix(widget) { this._prefix.append(widget); }
+    add_suffix(widget) { this._suffix.append(widget); }
+    add_row(widget) { this._details.append(widget); }
+});
 
 export default class JournalPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
@@ -92,10 +144,11 @@ export default class JournalPreferences extends ExtensionPreferences {
         };
         const renderHistory = () => {
             const focus = window.get_focus();
-            // Keep the actual input widget and its selection/caret intact while
-            // typing. Apply deferred updates on the next tick after leaving it.
+            // Preserve focused editable fields and selectable notification text.
+            // Apply deferred updates after focus leaves the field.
             if (historyGroup && focus?.is_ancestor(historyGroup) &&
-                focus.get_ancestor(Adw.EntryRow.$gtype)) {
+                (focus.get_ancestor(Adw.EntryRow.$gtype) ||
+                    (focus instanceof Gtk.Label && focus.selectable))) {
                 pendingHistoryRender = true;
                 return;
             }
@@ -119,14 +172,18 @@ export default class JournalPreferences extends ExtensionPreferences {
                 const fieldLabel = label => `<span size="small" alpha="65%">${label}：</span>`;
                 const draft = drafts.get(entry.id) ?? {choice: 0, phrase: '', expanded: false};
                 drafts.set(entry.id, draft);
-                const row = new Adw.ExpanderRow({
+                const row = new HistoryRow({
                     expanded: draft.expanded,
-                    subtitle_lines: 0,
-                    title: `<b>発信元：${GLib.markup_escape_text(entry.app, -1)}</b>\n` +
-                        fieldLabel('タイトル') + GLib.markup_escape_text(entry.title || '（なし）', -1) + (entry.titleTruncated ? '（末尾省略）' : ''),
-                    subtitle: GLib.markup_escape_text(
-                        `発信元の識別子：${entry.appKey}\n${entry.timeEstimated ? '補完日時（受信日時不明）' : '受信日時'}：${time}`, -1),
-                    use_markup: true,
+                    onExpanded: expanded => { draft.expanded = expanded; },
+                    title: entry.title,
+                    fields: [
+                        {markup: `<b>発信元：${GLib.markup_escape_text(entry.app, -1)}</b>`},
+                        {markup: fieldLabel('タイトル') + GLib.markup_escape_text(entry.title || '（なし）', -1) +
+                            (entry.titleTruncated ? '（末尾省略）' : '')},
+                        {markup: GLib.markup_escape_text(`発信元の識別子：${entry.appKey}`, -1), secondary: true},
+                        {markup: GLib.markup_escape_text(
+                            `${entry.timeEstimated ? '補完日時（受信日時不明）' : '受信日時'}：${time}`, -1), secondary: true},
+                    ],
                 });
                 if (entry.suppressed) {
                     row.add_suffix(new Gtk.Label({label: '受信時に抑止',
@@ -138,7 +195,6 @@ export default class JournalPreferences extends ExtensionPreferences {
                         css_classes: ['dim-label', 'caption'], valign: Gtk.Align.CENTER,
                         tooltip_text: '受信時の抑止状態は不明です。通知センターに残っていた通知を取り込みました。'}));
                 }
-                row.connect('notify::expanded', () => { draft.expanded = row.expanded; });
                 const body = new Gtk.Label({
                     label: fieldLabel('本文') + GLib.markup_escape_text(entry.body || '（なし）', -1) + (entry.bodyTruncated ? '（末尾省略）' : ''),
                     use_markup: true,
